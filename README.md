@@ -198,12 +198,9 @@ Indikatori strelka chizadigan MT4 (yoki MT5) dan signalni botga yuborish: `mt4/Z
 
 Har bir avto-signal va MT4 indikatori signali yuborilishidan oldin bot uni Claude'ga beradi:
 signal (yo'nalish, kirish, SL, TP, kuchli belgisi) + 15m, 1h, 4h dagi oxirgi shamlar.
-Claude qisqa xulosa qaytaradi va u signal xabariga qo'shiladi:
-
-```
-🧠 Claude tahlili: ✅ TASDIQLANDI · ishonch 72%
-💬 4h trend yuqoriga, kirish 1h qo'llab-quvvatlash ustida
-```
+Claude qisqa xulosa qaytaradi (ishonchli yoki kuchsiz). Standart bo'yicha u signal xabarida
+ko'rinmaydi: natijasi tarixga yoziladi va kunlik hisobotda "🧠 Claude tasdiqlagan / kuchsiz degan" qatorida
+chiqadi. Signal xabarida ko'rsatish uchun `AI_SHOW=on`.
 
 yoki `⚠️ KUCHSIZ` — signal trendga qarshi yoki yo'lida kuchli daraja bor.
 
@@ -219,6 +216,7 @@ yoki `AI_TIMEOUT` soniyada ulgurmasa, signal odatdagidek (tahlilsiz) yuboriladi.
 | `AI_TIMEOUT` | Claude'ni necha soniya kutish, standart 15 |
 | `AI_TFS` | taymfreymlar, standart `15m,1h,4h` |
 | `AI_CANDLES` | har taymfreymdan shamlar soni, standart 30 |
+| `AI_SHOW` | `off` (standart: xulosa signal xabarida ko'rinmaydi, faqat kunlik hisobotda) yoki `on` |
 | `AI_FALLBACKS` | `default` (Claude rad etsa server boshqa modelda urinadi) yoki `off` |
 
 Holatni bot manzilining bosh sahifasida ko'rasiz: "Claude tahlili: yoqilgan (...)".
@@ -234,8 +232,6 @@ yashil — **TP**, qizil — **SL**. Rasm ostidagi izoh o'ta sodda:
 ✅ Shu narxdan BUY oling: 4 172
 🛑 SL qo'ying: 4 163
 🎯 TP qo'ying: 4 192
-🧠 Claude: ✅ ishonchli signal (72%)
-💬 Narx kun bo'yi o'syapti, BUY shu yo'nalishda
 
 🧪 Test · ⚠️ Moliyaviy maslahat emas. SL'siz savdo qilmang.
 ```

@@ -161,8 +161,16 @@ class IndiSignalTests(unittest.TestCase):
         main.trades.clear()
         return res, sent
 
-    def test_with_verdict(self):
-        res, sent = self.send_indi({"verdict": "TASDIQ", "reason": "4h trend yuqoriga", "confidence": 75})
+    def test_verdict_hidden_by_default_but_recorded(self):
+        main.trades.clear()
+        res, sent = self.send_indi({"verdict": "KUCHSIZ", "reason": "narx pastga ketyapti", "confidence": 62})
+        self.assertEqual(res, "ok")
+        self.assertNotIn("Claude", sent[0])
+        self.assertNotIn("narx pastga ketyapti", sent[0])
+
+    def test_with_verdict_when_shown(self):
+        with mock.patch.object(ai_check, "SHOW_IN_SIGNAL", True):
+            res, sent = self.send_indi({"verdict": "TASDIQ", "reason": "4h trend yuqoriga", "confidence": 75})
         self.assertEqual(res, "ok")
         self.assertIn("🧠 Claude", sent[0])
         self.assertIn("ishonchli signal", sent[0])

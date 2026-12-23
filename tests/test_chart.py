@@ -40,7 +40,7 @@ class SimpleTextTests(unittest.TestCase):
         self.assertIn("SL qo'ying: <b>4 140</b>", t)
         self.assertIn("TP qo'ying: <b>4 170</b>", t)
         self.assertIn("Kuchli signal", t)
-        self.assertIn("ishonchli signal", t)
+        self.assertNotIn("Claude", t)  # xulosa standart bo'yicha ko'rsatilmaydi
         self.assertIn("🧪 Test", t)
         for word in ("pips", "ATR", "RSI", "EMA", "setap", "Risk : Foyda"):
             self.assertNotIn(word, t)

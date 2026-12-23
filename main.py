@@ -619,7 +619,8 @@ def simple_signal_text(symbol, side, entry, sl, tp, *, test=False, strong=False,
         lines.append(f"⏱ {_duration(AUTO_PENDING_MIN)} ichida shu narxga kelmasa, signal bekor bo'ladi.")
     if strong:
         lines.append("💪 Kuchli signal")
-    lines += ai_check.verdict_lines(ai, esc)
+    if ai_check.SHOW_IN_SIGNAL:  # standart: Claude xulosasi signal xabarida ko'rinmaydi, faqat hisobotga yoziladi
+        lines += ai_check.verdict_lines(ai, esc)
     lines += ["", ("🧪 Test · " if test else "") + SHORT_DISCLAIMER]
     return "\n".join(lines)
 
