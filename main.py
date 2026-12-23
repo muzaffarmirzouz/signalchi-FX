@@ -1,18 +1,20 @@
 """
-Zona signal bot — ikki xil ishlaydi:
+Signal bot (oltin + bitcoin) — signal faqat vaziyat bo'lganda keladi, ikki manbadan:
 
-1) TradingView alert -> webhook (/webhook) -> Telegram
-2) Telegram'da /zona buyrug'i bilan zona yozasiz, bot narxni o'zi kuzatadi
-   (Binance narxlari) va narx zonaga yetganda signal beradi.
+1) MT4 indikatori (FL03) — EA /indi ga signal yuboradi
+2) Avto-strategiya (strategy.py) — bot shamlarni o'zi tahlil qiladi
+
+Har bir signal Claude tahlilidan o'tadi (ai_check.py), bot TP/SL ni kuzatadi va
+har kuni 23:00 da hisobot yuboradi: nechta signal, nechtasi ishladi, nechtasi ishlamadi.
 
 Railway Variables:
   BOT_TOKEN       - @BotFather bergan token
   CHAT_ID         - signal boradigan ID (bir nechta bo'lsa vergul bilan)
-  WEBHOOK_SECRET  - o'zingiz o'ylab topgan maxfiy so'z
+  WEBHOOK_SECRET  - o'zingiz o'ylab topgan maxfiy so'z (MT4/MT5 EA /indi va /price ga shu bilan yuboradi)
   ADMIN_ID        - (ixtiyoriy) botga buyruq bera oladigan odam ID'si.
                     Berilmasa, CHAT_ID dagi shaxsiy (minus'siz) ID'lar admin bo'ladi.
   CHECK_INTERVAL  - (ixtiyoriy) narxni necha soniyada tekshirish, standart 10
-  DATA_DIR        - (ixtiyoriy) zonalar saqlanadigan papka (Railway Volume, masalan /data)
+  DATA_DIR        - (ixtiyoriy) signallar va tarix saqlanadigan papka (Railway Volume, masalan /data)
   PIP_TARGETS     - (ixtiyoriy) signaldan keyin qaysi pips'larda xabar berish, standart "50,100,150,200"
   TRACK_HOURS     - (ixtiyoriy) signal necha soat kuzatiladi, standart 48
   PIP_SIZES       - (ixtiyoriy) 1 pip qiymati, masalan "XAUUSD:0.1,BTCUSDT:1"
@@ -41,9 +43,7 @@ import html
 import asyncio
 import logging
 import math
-import re
 import time
-from collections import deque
 from pathlib import Path
 
 from aiohttp import web, ClientSession, ClientTimeout
@@ -116,7 +116,6 @@ ALIASES = {
 }
 
 http = None          # aiohttp ClientSession
-zones = []           # [{id, symbol, low, high, note, state, side}]
 trades = []          # signal chiqqandan keyin kuzatilayotganlar
 pendings = []        # avto-signal: kirish narxiga yetishini kutayotganlar
 history = []         # yopilgan signallar natijasi (kunlik hisobot uchun)
@@ -127,10 +126,10 @@ offsets = {}         # /tuzat bilan: {"XAUUSD": [0.85, "Bitget"]} — Exness nar
 feed_prices = {}     # MT5'dan kelgan narxlar: {"XAUUSD": (vaqt, bid, ask)}
 FEED_MAX_AGE = float(os.environ.get("FEED_MAX_AGE", 60))
 last_source = {}     # {"XAUUSD": "MT5"} — manba almashganini logga yozish uchun
-# TradingView signalida BUY/SELL'ni aniqlash uchun oxirgi ~40 daqiqa narxlari
-price_history = {}   # {"XAUUSD": deque([(vaqt, narx), ...])}
-HISTORY_SYMBOLS = {"XAUUSD"}
-recent_tv = {}       # takroriy TradingView xabarlarini o'tkazib yuborish: {xabar: vaqt}
+recent_indi = {}     # takroriy indikator xabarlarini o'tkazib yuborish: {kalit: vaqt}
+# Bir martalik tozalash: shu belgi zones.json da bo'lmasa, eski ochiq/kutilayotgan signallar o'chiriladi
+CLEANUP_TAG = "eski-signallar-2026-12"
+cleanup_tag = ""
 
 
 # ───────────────────────── yordamchi funksiyalar ─────────────────────────
@@ -168,15 +167,6 @@ def norm_symbol(s: str) -> str:
     return s
 
 
-def zone_text(z) -> str:
-    if z["low"] == z["high"]:
-        return f"{fmt(z['low'])} (daraja)"
-    return f"{fmt(z['low'])} – {fmt(z['high'])}"
-
-
-SIDE_WORDS = {"BUY": "BUY", "B": "BUY", "LONG": "BUY", "SELL": "SELL", "S": "SELL", "SHORT": "SELL"}
-
-
 def side_label(side) -> str:
     return {"BUY": "🟢 BUY", "SELL": "🔴 SELL"}.get(side, "⚪️ aniqlanmagan")
 
@@ -189,48 +179,6 @@ def side_header(side) -> str:
     return "🎯 <b>DIQQAT! Narx zonaga yetdi</b>"
 
 
-# ───────────────────────── zona mantig'i ─────────────────────────
-
-def zone_state(z, price: float) -> str:
-    if z["low"] == z["high"]:
-        return "above" if price >= z["low"] else "below"
-    if z["low"] <= price <= z["high"]:
-        return "in"
-    return "above" if price > z["high"] else "below"
-
-
-def check_zone(z, price: float):
-    """(signal_bormi, qanday_yetdi, yangi_holat) qaytaradi."""
-    prev = z.get("state")
-    new = zone_state(z, price)
-    if prev is None or prev == new:
-        return False, "", new
-    if z["low"] == z["high"]:
-        how = "⬆️ Pastdan yuqoriga kesib o'tdi" if new == "above" else "⬇️ Yuqoridan pastga kesib o'tdi"
-        return True, how, new
-    if new == "in":
-        how = "⬇️ Yuqoridan tushib kirdi" if prev == "above" else "⬆️ Pastdan ko'tarilib kirdi"
-        return True, how, new
-    if prev in ("above", "below"):  # tez harakatda zonani bir tekshiruvda sakrab o'tib ketdi
-        how = "⚡️ Zonani tez kesib o'tdi (hozir " + ("yuqorisida)" if new == "above" else "pastida)")
-        return True, how, new
-    return False, "", new  # zonadan chiqdi — signal yo'q
-
-
-def signal_text(z, price: float, how: str) -> str:
-    lines = [
-        side_header(z.get("side")),
-        "",
-        f"📈 Juftlik: <b>{esc(z['symbol'])}</b>",
-        f"💰 Narx: <b>{fmt(price)}</b>",
-        f"📍 Zona: <b>{zone_text(z)}</b>",
-        how,
-    ]
-    if z.get("note"):
-        lines.append(f"📝 {esc(z['note'])}")
-    return "\n".join(lines)
-
-
 # ───────────────────────── signaldan keyingi kuzatuv (pips) ─────────────────────────
 
 def pip_size(symbol: str, price: float) -> float:
@@ -238,11 +186,6 @@ def pip_size(symbol: str, price: float) -> float:
         return PIP_SIZES[symbol]
     # kripto: narxning ~0.01% i atrofida (BTC 66000 -> 1, ETH 3400 -> 0.1)
     return 10 ** (math.floor(math.log10(price)) - 4)
-
-
-def find_level(note: str, word: str):
-    m = re.search(rf"\b{word}\s*[:=]?\s*(\d+(?:[.,]\d+)?)", note or "", re.IGNORECASE)
-    return parse_num(m.group(1)) if m else None
 
 
 def pips_of(t, price: float) -> float:
@@ -258,8 +201,7 @@ def open_trade(z, price: float, msg_ids: dict):
     side = z.get("side")
     if side not in ("BUY", "SELL"):
         return None
-    sl = z["sl"] if z.get("sl") is not None else find_level(z.get("note"), "SL")
-    tp = z["tp"] if z.get("tp") is not None else find_level(z.get("note"), "TP")
+    sl, tp = z.get("sl"), z.get("tp")
     # noto'g'ri tomondagi SL/TP e'tiborga olinmaydi
     if sl is not None and ((side == "BUY" and sl >= price) or (side == "SELL" and sl <= price)):
         sl = None
@@ -278,6 +220,8 @@ def open_trade(z, price: float, msg_ids: dict):
         t["src"] = z["src"]
     if z.get("strong"):
         t["strong"] = True
+    if z.get("ai"):
+        t["ai"] = z["ai"]  # Claude xulosasi: TASDIQ / KUCHSIZ
     trades.append(t)
     return t
 
@@ -333,27 +277,37 @@ def check_trade(t, price: float):
 # ───────────────────────── saqlash ─────────────────────────
 
 def load_zones():
-    global zones, next_id
+    global next_id, cleanup_tag
     try:
         data = json.loads(ZONES_FILE.read_text(encoding="utf-8"))
-        zones, next_id = data.get("zones", []), data.get("next_id", 1)
+        next_id = data.get("next_id", 1)
         trades[:] = data.get("trades", [])
         pendings[:] = data.get("pendings", [])
         history[:] = data.get("history", [])
         offsets.clear()
         offsets.update({k: v for k, v in data.get("offsets", {}).items() if isinstance(v, list)})
-        log.info("%d ta zona, %d ta kuzatilayotgan signal yuklandi", len(zones), len(trades))
+        cleanup_tag = data.get("cleanup", "")
+        log.info("%d ta kuzatilayotgan, %d ta kutilayotgan signal yuklandi", len(trades), len(pendings))
     except FileNotFoundError:
-        zones, next_id = [], 1
+        next_id, cleanup_tag = 1, CLEANUP_TAG
     except Exception:
         log.exception("zones.json o'qib bo'lmadi, bo'sh ro'yxat bilan boshlanadi")
-        zones, next_id = [], 1
+        next_id = 1
+    if cleanup_tag != CLEANUP_TAG:
+        # Bir martalik: eski yo'nalishlar (ochiq va kutilayotgan signallar, eski zonalar) o'chiriladi.
+        # Hisobot tarixi (history) va /tuzat sozlamalari saqlanadi.
+        log.info("Bir martalik tozalash: %d ta eski ochiq va %d ta kutilayotgan signal o'chirildi",
+                 len(trades), len(pendings))
+        trades.clear()
+        pendings.clear()
+        cleanup_tag = CLEANUP_TAG
+        save_zones()
 
 
 def save_zones():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     tmp = ZONES_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"next_id": next_id, "zones": zones, "trades": trades, "pendings": pendings, "history": history, "offsets": offsets}, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps({"next_id": next_id, "cleanup": cleanup_tag, "trades": trades, "pendings": pendings, "history": history, "offsets": offsets}, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(ZONES_FILE)
 
 
@@ -534,67 +488,11 @@ async def fetch_binance(symbols):
 
 # ───────────────────────── narx kuzatuvchi ─────────────────────────
 
-def shift_history(symbol: str, delta: float):
-    """/tuzat farqi o'zgarganda eslab qolingan narxlarni ham suramiz, aks holda yo'nalish xato aniqlanadi."""
-    h = price_history.get(symbol)
-    if h and delta:
-        price_history[symbol] = deque(((t, p + delta) for t, p in h), maxlen=h.maxlen)
-
-
-def remember_prices(prices: dict):
-    now = time.time()
-    for sym, p in prices.items():
-        h = price_history.setdefault(sym, deque(maxlen=300))
-        h.append((now, p))
-
-
-def detect_side(symbol: str, price: float, data: dict):
-    """Narx zonaga qayerdan kelganiga qarab: yuqoridan tushgan -> BUY, pastdan chiqqan -> SELL."""
-    h = price_history.get(symbol)
-    if h:
-        now = time.time()
-        # 3-15 daqiqa oldingi narxlar o'rtachasi bilan solishtiramiz
-        old = [p for t, p in h if 180 <= now - t <= 900]
-        if old:
-            ref = sum(old) / len(old)
-            if abs(price - ref) >= price * 0.00005:  # oltinda ~0.2$ dan katta farq
-                return "BUY" if price < ref else "SELL"
-    # zaxira: shamning ochilishi bilan yopilishini solishtirish
-    try:
-        o, c = float(data.get("open")), float(data.get("price"))
-        if c < o:
-            return "BUY"
-        if c > o:
-            return "SELL"
-    except (TypeError, ValueError):
-        pass
-    return None
-
-
 async def check_once():
-    wanted = ([z["symbol"] for z in zones] + [t["symbol"] for t in trades]
-              + [p["symbol"] for p in pendings] + list(HISTORY_SYMBOLS))
-    prices = await fetch_prices(wanted)
-    remember_prices(prices)
-    if not zones and not trades and not pendings:
+    if not trades and not pendings:
         return
-    fired, changed = [], False
-    for z in zones:
-        price = prices.get(z["symbol"])
-        if price is None:
-            continue
-        hit, how, new = check_zone(z, price)
-        if new != z.get("state"):
-            z["state"], changed = new, True
-        if hit:
-            fired.append((z, price, how))
-    if fired:
-        ids = {z["id"] for z, _, _ in fired}
-        zones[:] = [z for z in zones if z["id"] not in ids]
-    for z, price, how in fired:
-        log.info("Signal: #%s %s %s", z["id"], z["symbol"], price)
-        msg_ids = await broadcast(signal_text(z, price, how))
-        open_trade(z, price, msg_ids)
+    prices = await fetch_prices([t["symbol"] for t in trades] + [p["symbol"] for p in pendings])
+    changed = False
 
     # kutilayotgan avto-signallar: kirish narxiga yetdimi / bekor bo'ldimi
     if pendings and await check_pendings(prices):
@@ -620,7 +518,7 @@ async def check_once():
             if t["id"] in closed:
                 record_history(t)
         trades[:] = [t for t in trades if t["id"] not in closed]
-    if changed or fired or closed:
+    if changed or closed:
         save_zones()
 
 
@@ -810,7 +708,7 @@ async def check_pendings(prices: dict) -> bool:
                 ids = await broadcast(activated_text(p, price), reply_to=p.get("msgs"), chats=p.get("chats"))
                 ids = ids or {str(c): None for c in p.get("chats", [])}  # xabar ketmasa ham kuzatuv o'sha chatlarga
                 z = {"id": p["id"], "symbol": p["symbol"], "side": p["side"], "sl": p["sl"], "tp": p["tp"], "auto": True,
-                     "setup": p.get("setup"), "stars": p.get("stars")}
+                     "setup": p.get("setup"), "stars": p.get("stars"), "ai": (p.get("ai") or {}).get("verdict")}
                 open_trade(z, price, ids)
                 log.info("Pending #%s %s %s AKTIV narx=%s", p["id"], p["symbol"], p["side"], price)
             done.add(p["id"])
@@ -893,6 +791,7 @@ async def auto_check_once():
         msg_ids = await broadcast(auto_signal_text(sym, price, sig, sl, tp, auto["mode"] == "test", ai), chats=targets)
         if not msg_ids:
             continue
+        z["ai"] = (ai or {}).get("verdict")
         open_trade(z, price, msg_ids)
         next_id += 1
         auto["last_sig"][key] = time.time()
@@ -992,7 +891,7 @@ def record_history(t):
     sl_pips = abs(t["entry"] - t["sl"]) / t["pip"] if t.get("sl") is not None else None
     history.append({
         "id": t["id"], "symbol": t["symbol"], "side": t["side"], "auto": bool(t.get("auto")),
-        "src": t.get("src"), "strong": bool(t.get("strong")), "setup": t.get("setup"), "stars": t.get("stars"), "entry": t["entry"], "exit": exit_px,
+        "src": t.get("src"), "strong": bool(t.get("strong")), "ai": t.get("ai"), "setup": t.get("setup"), "stars": t.get("stars"), "entry": t["entry"], "exit": exit_px,
         "result": t.get("result", "?"), "pips": round(pips, 1),
         "r": round(pips / sl_pips, 2) if sl_pips else None, "opened": t["opened"], "closed": time.time(),
     })
@@ -1005,43 +904,39 @@ def _row(b) -> str:
 
 
 def report_text(entries, title: str, live=None) -> str:
-    """live: {"open": [(trade, pips_now)], "pending": n} — faqat bugungi hisobotda."""
+    """Kunlik hisobot: nechta signal bo'ldi, nechtasi ishladi (TP), nechtasi ishlamadi (SL).
+    live: {"open": [(trade, pips_now)], "pending": n} — faqat bugungi hisobotda."""
     a = report.aggregate(entries)
-    t = a["total"]
+    t = a["all"]
     lines = [f"📊 <b>{esc(title)}</b>" + (" · 🧪 TEST rejimi" if auto["mode"] == "test" else ""), ""]
     if t["n"] == 0:
-        lines.append("Shu davrda yopilgan avto-signal bo'lmadi.")
+        lines.append("Bu davrda yopilgan signal bo'lmadi.")
     else:
         lines += [
-            f"Yopilgan signallar: <b>{t['n']}</b> ta → ✅ TP: <b>{t['tp']}</b> · ❌ SL: <b>{t['sl']}</b>"
-            + (f" · ⌛ boshqa: {t['other']}" if t["other"] else ""),
-            f"🎯 Yutuq: <b>{a['win_rate'] * 100:.0f}%</b> · Jami natija: <b>{a['r_total']:+.1f}R</b>",
-            "",
-            f"🟢 BUY: {_row(a['side']['BUY'])}",
-            f"🔴 SELL: {_row(a['side']['SELL'])}",
+            f"Jami signal: <b>{t['n']}</b> ta",
+            f"✅ Ishladi (TP): <b>{t['tp']}</b>",
+            f"❌ Ishlamadi (SL): <b>{t['sl']}</b>",
         ]
-        for sym, b in sorted(a["symbol"].items()):
-            lines.append(f"📈 {esc(sym)}: {_row(b)} · <b>{fmt_pips(b['pips'])} pips</b>")
-        best, worst = a["best"], a["worst"]
-        if best and best["result"] != "SL" and (best.get("pips") or 0) > 0:
-            lines.append(f"\n🏆 Eng yaxshisi: {esc(best['symbol'])} {best['side']} {fmt_pips(best['pips'])} pips")
-        if worst and (worst.get("pips") or 0) < 0:
-            lines.append(f"💔 Eng yomoni: {esc(worst['symbol'])} {worst['side']} {fmt_pips(worst['pips'])} pips")
+        if t["other"]:
+            lines.append(f"⌛ TP/SL siz yopildi: {t['other']}")
+        lines.append(f"🎯 Yutuq: <b>{t['tp'] / t['n'] * 100:.0f}%</b>")
+        lines.append("")
+        for sym, b in sorted(a["all_symbol"].items()):  # pips faqat juftlik bo'yicha: oltin va BTC pips'i qo'shilmaydi
+            lines.append(f"📈 {esc(sym)}: {_row(b)} · {fmt_pips(b['pips'])} pips")
+        if a["total"]["n"]:
+            lines.append(f"🤖 Avto-signal: {_row(a['total'])}")
+        if a["indi"]["n"]:
+            lines.append(f"📡 Indikator: {_row(a['indi'])}"
+                         + (f" · 💪 kuchli: {_row(a['indi_strong'])}" if a["indi_strong"]["n"] else ""))
+        if a["ai_yes"]["n"] or a["ai_no"]["n"]:
+            lines.append(f"🧠 Claude tasdiqlagan: {_row(a['ai_yes'])} · kuchsiz degan: {_row(a['ai_no'])}")
     if a["nofill"]:
         lines.append(f"⏳ Kirish narxiga yetmay bekor bo'lgan: {a['nofill']} ta")
-    if a["indi"]["n"]:
-        lines.append(f"📡 Indikator signallari: {_row(a['indi'])} · {a['indi_r']:+.1f}R")
-        if a["indi_strong"]["n"]:
-            lines.append(f"   💪 shundan kuchli: {_row(a['indi_strong'])} · {a['indi_strong_r']:+.1f}R")
-    if a["manual"]["n"]:
-        lines.append(f"✍️ Qo'lda/zona signallar: {a['manual']['n']} ta · {fmt_pips(a['manual']['pips'])} pips")
     if live is not None:
         for tr, p in live.get("open", []):
             lines.append(f"🔄 Hali ochiq: {esc(tr['symbol'])} {tr['side']} · hozir {fmt_pips(p)} pips")
         if live.get("pending"):
             lines.append(f"⏳ Kirishni kutayotgan: {live['pending']} ta")
-    if 0 < t["n"] < 30:
-        lines += ["", "<i>Namuna kichik (30 dan kam savdo) — natijaga ishonib bo'lmaydi.</i>"]
     lines += ["", AUTO_DISCLAIMER]
     return "\n".join(lines)
 
@@ -1050,7 +945,7 @@ async def build_report(start: float, end: float, title: str, live: bool = False)
     entries = report.in_range(history, start, end)
     snap = None
     if live:
-        opened = [t for t in trades if t.get("auto")]
+        opened = [t for t in trades if t.get("auto") or t.get("src") == "indikator"]
         prices = await fetch_prices([t["symbol"] for t in opened]) if opened else {}
         snap = {"open": [(t, pips_of(t, prices[t["symbol"]])) for t in opened if t["symbol"] in prices],
                 "pending": len(pendings)}
@@ -1106,128 +1001,23 @@ async def cmd_hisobot(chat_id, args):
 # ───────────────────────── Telegram buyruqlari ─────────────────────────
 
 HELP = (
-    "🤖 <b>Zona signal bot</b>\n\n"
-    "<b>Zona qo'shish:</b>\n"
-    "<code>/buy XAUUSD 4150 4160</code> — BUY zona (signal: DIQQAT BUY)\n"
-    "<code>/sell XAUUSD 4250 4260</code> — SELL zona (signal: DIQQAT SELL)\n"
-    "<code>/buy XAUUSD 4150 4160 SL 4140 TP 4200</code> — SL/TP bilan\n"
-    "<code>/zona XAUUSD 4150 4160</code> — yo'nalishni bot o'zi aniqlaydi:\n"
-    "    zona narxdan pastda → BUY, yuqorida → SELL\n\n"
-    "<b>Boshqa buyruqlar:</b>\n"
-    "/zonalar — faol zonalar ro'yxati\n"
-    "<code>/ochir 3</code> — 3-raqamli zonani o'chirish\n"
-    "/tozala — hamma zonani o'chirish\n"
-    "<code>/narx XAUUSD</code> — hozirgi narx\n"
-    "/signallar — signal chiqqandan keyin necha pips yurgani\n"
-    "<code>/tuzat XAUUSD 4181.35</code> — narxni Exness'ga moslash\n"
-    "<code>/yopish 3</code> — signal kuzatuvini to'xtatish\n\n"
-    "<b>Avto-signal (oltin + bitcoin):</b>\n"
+    "🤖 <b>Signal bot</b> — oltin va bitcoin\n\n"
+    "Signal faqat vaziyat bo'lganda keladi: MT4 indikatori (FL03) yoki avto-strategiya topganda. "
+    "Har bir signalga Claude tahlili qo'shiladi (TASDIQ yoki KUCHSIZ).\n\n"
+    "<b>Buyruqlar:</b>\n"
+    "/signallar — ochiq signallar va necha pips yurgani\n"
+    "<code>/yopish 3</code> — 3-raqamli signal kuzatuvini to'xtatish\n"
+    "/hisobot — bugungi natija · <code>/hisobot kecha</code> · <code>/hisobot 7</code> (oxirgi 7 kun). "
+    "Avtomatik hisobot har kuni 23:00 da keladi: nechta signal, nechtasi ishladi, nechtasi ishlamadi.\n"
     "/avto — holat · <code>/avto test</code> (faqat sizga) · <code>/avto kanal</code> (hammaga) · <code>/avto off</code>\n"
     "/tahlil — hozirgi bozor holati va signal bo'lmasa sababi\n"
-    "/mt5 — MT5 (Exness) narxi ulanganmi va farqi qancha\n"
-    "/hisobot — bugungi natija (TP/SL) · <code>/hisobot kecha</code> · <code>/hisobot 7</code> (oxirgi 7 kun). "
-    "Avtomatik hisobot har kuni 23:00 da keladi.\n\n"
-    "<b>Signaldan keyin:</b> bot narxni kuzatadi va +50, +100 pips yurganda "
-    "signal postiga reply qilib yozadi. Izohda SL/TP bo'lsa, urilganini ham yozadi.\n\n"
-    "Oltin: <code>XAUUSD</code> (yoki XAU, oltin, gold). Kumush: <code>XAGUSD</code>.\n"
-    "Kripto: BTC, ETH va boshqalar (Binance).\n"
-    "XAUUSD'da 1 pip = 0.10$ (100 pips = 10$).\n"
-    "TradingView alertlari ham avvalgidek ishlayveradi."
+    "<code>/narx XAUUSD</code> — hozirgi narx\n"
+    "<code>/tuzat XAUUSD 4181.35</code> — narxni Exness'ga moslash\n"
+    "/mt5 — MT5 (Exness) narxi ulanganmi va farqi qancha\n\n"
+    "<b>Signaldan keyin:</b> bot narxni kuzatadi, +50, +100 pips, TP va SL ni "
+    "signal postiga reply qilib yozadi.\n"
+    "XAUUSD'da 1 pip = 0.10$ (100 pips = 10$)."
 )
-
-
-async def cmd_buy(chat_id, args):
-    await cmd_zona(chat_id, args, side="BUY")
-
-
-async def cmd_sell(chat_id, args):
-    await cmd_zona(chat_id, args, side="SELL")
-
-
-async def cmd_zona(chat_id, args, side=None):
-    global next_id
-    if len(args) < 2 or not is_num(args[1]):
-        cmd = {"BUY": "/buy", "SELL": "/sell"}.get(side, "/zona")
-        return await send(chat_id, f"Namuna: <code>{cmd} XAUUSD 4150 4160</code> yoki <code>{cmd} XAUUSD 4150</code>")
-    symbol = norm_symbol(args[0])
-    a = parse_num(args[1])
-    rest = args[2:]
-    b = a
-    if rest and is_num(rest[0]):
-        b = parse_num(rest[0])
-        rest = rest[1:]
-    # /zona XAUUSD 4150 4160 buy — yo'nalish so'z bilan ham yozilishi mumkin
-    if side is None and rest and rest[0].upper() in SIDE_WORDS:
-        side = SIDE_WORDS[rest[0].upper()]
-        rest = rest[1:]
-    low, high = min(a, b), max(a, b)
-    if low <= 0:
-        return await send(chat_id, "Narx 0 dan katta bo'lishi kerak.")
-
-    price = (await fetch_prices([symbol])).get(symbol)
-    if price is None:
-        if symbol in METALS:
-            return await send(chat_id, f"❌ {esc(symbol)} narxini hozir olib bo'lmadi. Birozdan keyin qayta urinib ko'ring.")
-        return await send(chat_id, f"❌ <b>{esc(symbol)}</b> topilmadi. Oltin uchun <code>XAUUSD</code>, kripto uchun Binance nomini yozing (masalan BTCUSDT).")
-
-    z = {"id": next_id, "symbol": symbol, "low": low, "high": high, "note": " ".join(rest)[:200]}
-    z["state"] = zone_state(z, price)
-    auto = side is None
-    if auto:  # zona narxdan pastda — support (BUY), yuqorida — resistance (SELL)
-        side = {"above": "BUY", "below": "SELL"}.get(z["state"])
-    z["side"] = side
-    zones.append(z)
-    next_id += 1
-    save_zones()
-
-    msg = [
-        f"✅ <b>#{z['id']} zona qo'shildi</b>",
-        f"📈 {esc(symbol)}",
-        f"🧭 Yo'nalish: <b>{side_label(side)}</b>" + (" (avtomatik)" if auto and side else ""),
-        f"📍 Zona: <b>{zone_text(z)}</b>",
-        f"💰 Hozirgi narx: {fmt(price)} <i>({price_source(symbol)})</i>",
-    ]
-    if z["note"]:
-        msg.append(f"📝 {esc(z['note'])}")
-    if z["state"] == "in":
-        msg.append("\n⚠️ Narx hozir zona ichida. Zonadan chiqib, qayta kirsa signal beraman.")
-    if side is None:
-        msg.append("⚠️ Yo'nalishni aniqlab bo'lmadi. BUY yoki SELL kerak bo'lsa, "
-                   f"<code>/ochir {z['id']}</code> qilib, <code>/buy</code> yoki <code>/sell</code> bilan qayta qo'shing.")
-    await send(chat_id, "\n".join(msg))
-
-
-async def cmd_zonalar(chat_id, _):
-    if not zones:
-        return await send(chat_id, "Faol zona yo'q. Qo'shish: <code>/zona XAUUSD 4150 4160</code>")
-    prices = await fetch_prices(z["symbol"] for z in zones)
-    lines = [f"📋 <b>Faol zonalar ({len(zones)} ta)</b>", ""]
-    for z in zones:
-        p = prices.get(z["symbol"])
-        now = f" · hozir {fmt(p)}" if p is not None else ""
-        note = f"\n    📝 {esc(z['note'])}" if z.get("note") else ""
-        mark = {"BUY": "🟢 BUY", "SELL": "🔴 SELL"}.get(z.get("side"), "⚪️")
-        lines.append(f"<b>#{z['id']}</b> {mark} {esc(z['symbol'])}: {zone_text(z)}{now}{note}")
-    lines.append("\nO'chirish: <code>/ochir raqam</code>")
-    await send(chat_id, "\n".join(lines))
-
-
-async def cmd_ochir(chat_id, args):
-    ids = {int(a.lstrip("#")) for a in args if a.lstrip("#").isdigit()}
-    if not ids:
-        return await send(chat_id, "Namuna: <code>/ochir 3</code>")
-    before = len(zones)
-    zones[:] = [z for z in zones if z["id"] not in ids]
-    removed = before - len(zones)
-    save_zones()
-    await send(chat_id, f"🗑 {removed} ta zona o'chirildi." if removed else "Bunday raqamli zona topilmadi.")
-
-
-async def cmd_tozala(chat_id, _):
-    n = len(zones)
-    zones.clear()
-    save_zones()
-    await send(chat_id, f"🗑 Hamma zonalar o'chirildi ({n} ta).")
 
 
 async def cmd_narx(chat_id, args):
@@ -1296,8 +1086,6 @@ async def cmd_tuzat(chat_id, args):
     if symbol not in METALS:
         return await send(chat_id, "Tuzatish faqat XAUUSD va XAGUSD uchun.")
     if args[1].lower() in ("off", "0", "reset", "ochir"):
-        c = metal_cache.get(symbol)
-        shift_history(symbol, -offset_for(symbol, c[2] if c else "Bitget"))
         offsets.pop(symbol, None)
         save_zones()
         return await send(chat_id, f"✅ {esc(symbol)} tuzatishi o'chirildi.")
@@ -1311,7 +1099,6 @@ async def cmd_tuzat(chat_id, args):
     off = exness - raw
     if abs(off) > raw * 0.01:
         return await send(chat_id, f"⚠️ Farq juda katta ({off:+.2f}). Narxni to'g'ri yozdingizmi? {esc(src)}: {fmt(raw)}")
-    shift_history(symbol, round(off, 3) - offset_for(symbol, src))
     offsets[symbol] = [round(off, 3), src]
     save_zones()
     await send(chat_id, "\n".join([
@@ -1361,12 +1148,6 @@ async def cmd_help(chat_id, _):
 COMMANDS = {
     "/start": cmd_help,
     "/help": cmd_help,
-    "/zona": cmd_zona,
-    "/buy": cmd_buy,
-    "/sell": cmd_sell,
-    "/zonalar": cmd_zonalar,
-    "/ochir": cmd_ochir,
-    "/tozala": cmd_tozala,
     "/narx": cmd_narx,
     "/signallar": cmd_signallar,
     "/tuzat": cmd_tuzat,
@@ -1401,12 +1182,6 @@ async def handle_message(msg):
 async def poll_loop():
     await tg("deleteWebhook")
     await tg("setMyCommands", commands=[
-        {"command": "buy", "description": "BUY zona: /buy XAUUSD 4150 4160"},
-        {"command": "sell", "description": "SELL zona: /sell XAUUSD 4250 4260"},
-        {"command": "zona", "description": "Zona (yo'nalish avtomatik): /zona XAUUSD 4150 4160"},
-        {"command": "zonalar", "description": "Faol zonalar ro'yxati"},
-        {"command": "ochir", "description": "Zonani o'chirish: /ochir 3"},
-        {"command": "tozala", "description": "Hamma zonani o'chirish"},
         {"command": "narx", "description": "Hozirgi narx: /narx XAUUSD"},
         {"command": "signallar", "description": "Kuzatilayotgan signallar (pips)"},
         {"command": "tuzat", "description": "Narxni Exness'ga moslash: /tuzat XAUUSD 4181.35"},
@@ -1444,98 +1219,6 @@ async def poll_loop():
             await asyncio.sleep(5)
 
 
-# ───────────────────────── TradingView webhook ─────────────────────────
-
-FIELDS = [
-    ("signal", "🚦 Signal"),
-    ("ticker", "📈 Juftlik"),
-    ("price", "💰 Narx"),
-    ("zona", "📍 Zona"),
-    ("interval", "⏱ Taymfreym"),
-    ("vaqt", "🕒 Vaqt"),
-    ("izoh", "📝 Izoh"),
-]
-SKIP = {"secret", "key"}
-
-
-def format_message(data) -> str:
-    if not isinstance(data, dict):
-        return f"🔔 <b>TradingView signal</b>\n\n{esc(data)}"
-    sig = str(data.get("signal", "")).upper()
-    side = "BUY" if ("BUY" in sig or "LONG" in sig) else "SELL" if ("SELL" in sig or "SHORT" in sig) else None
-    lines = [side_header(side) if side else "🔔 <b>TradingView signal</b>", ""]
-    used = set()
-    for key, label in FIELDS:
-        if data.get(key) not in (None, ""):
-            lines.append(f"{label}: <b>{esc(data[key])}</b>")
-            used.add(key)
-    for key, value in data.items():
-        if key in used or key in SKIP or value in (None, ""):
-            continue
-        lines.append(f"• {esc(key)}: {esc(value)}")
-    return "\n".join(lines)
-
-
-def tv_signal_text(z, price: float) -> str:
-    lines = [
-        side_header(z.get("side")),
-        "",
-        f"📈 Juftlik: <b>{esc(z['symbol'])}</b>",
-        f"💰 Narx: <b>{fmt(price)}</b>",
-    ]
-    if z.get("zona"):
-        lines.append(f"📍 Zona: <b>{esc(z['zona'])}</b>")
-    if z.get("note"):
-        lines.append(f"📝 {esc(z['note'])}")
-    return "\n".join(lines)
-
-
-async def handle_tv_signal(data: dict) -> str:
-    """TradingView signalini /buy, /sell dagi kabi qayta ishlaydi: signal + pips kuzatuvi."""
-    global next_id
-    ticker = str(data.get("ticker") or data.get("symbol") or "").split(":")[-1]
-    if not ticker:
-        await broadcast(format_message(data))
-        return "ticker yo'q, oddiy xabar yuborildi"
-    symbol = norm_symbol(ticker)
-
-    # Narx: botning o'z manbasi (Exness'ga moslangan) — pips shu bilan hisoblanadi
-    our = (await fetch_prices([symbol])).get(symbol)
-    try:
-        tv_price = float(data.get("price"))
-    except (TypeError, ValueError):
-        tv_price = None
-    price = our if our is not None else tv_price
-    if price is None:
-        await broadcast(format_message(data))
-        return "narx yo'q, oddiy xabar yuborildi"
-
-    sig = str(data.get("signal", "")).upper()
-    side = next((SIDE_WORDS[w] for w in re.findall(r"[A-Z]+", sig) if w in SIDE_WORDS), None)
-    auto = side is None
-    if auto:
-        side = detect_side(symbol, price, data)
-
-    # TradingView ba'zan aynan bir xabarni ikki marta yuboradi
-    key = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    now = time.time()
-    for k in [k for k, t in recent_tv.items() if now - t > 60]:
-        recent_tv.pop(k, None)
-    if key in recent_tv:
-        return "takroriy signal, o'tkazib yuborildi"
-    recent_tv[key] = now
-
-    z = {"id": next_id, "symbol": symbol, "side": side,
-         "zona": str(data.get("zona") or "").strip(), "note": str(data.get("izoh") or "").strip()[:200]}
-    next_id += 1
-    msg_ids = await broadcast(tv_signal_text(z, price))
-    tracked = our is not None and open_trade(z, price, msg_ids) is not None
-    save_zones()
-    log.info("TradingView signal #%s %s %s%s narx=%s kuzatuv=%s", z["id"], symbol, side,
-             " (avto)" if auto else "", price, tracked)
-    return "ok"
-
-
 async def handle_indi_signal(data: dict) -> str:
     """MT4/MT5 indikatoridan (EA orqali) kelgan signal: {"symbol","side","name","sl_dist","tp_dist"}.
     SL/TP masofasi (narx birligida) botning o'z narxiga qo'yiladi. Statistika avto-signaldan alohida."""
@@ -1554,11 +1237,11 @@ async def handle_indi_signal(data: dict) -> str:
     strong = data.get("strong") in (True, 1, "1", "true", "True")
     key = f"indi|{symbol}|{side}|{data.get('bar', '')}"
     now = time.time()
-    for k in [k for k, t in recent_tv.items() if now - t > 600]:
-        recent_tv.pop(k, None)
-    if key in recent_tv:
+    for k in [k for k, t in recent_indi.items() if now - t > 600]:
+        recent_indi.pop(k, None)
+    if key in recent_indi:
         return "takroriy signal, o'tkazib yuborildi"
-    recent_tv[key] = now
+    recent_indi[key] = now
     if any(x["symbol"] == symbol and x["side"] == side and x.get("src") == "indikator" for x in trades):
         return "shu yo'nalishda indikator signali hali ochiq"
     price = (await fetch_prices([symbol])).get(symbol)
@@ -1604,33 +1287,6 @@ async def indi_feed(request):
     return web.Response(text=await handle_indi_signal(data))
 
 
-async def webhook(request):
-    raw = (await request.text()).strip()
-    try:
-        data = json.loads(raw) if raw else {}
-    except json.JSONDecodeError:
-        data = raw
-
-    if SECRET:
-        given = request.query.get("key", "")
-        if not given and isinstance(data, dict):
-            given = str(data.get("secret", ""))
-        if given != SECRET:
-            log.warning("Noto'g'ri maxfiy so'z, so'rov rad etildi")
-            return web.Response(status=403, text="forbidden")
-
-    if not data:
-        return web.Response(status=400, text="bo'sh xabar")
-
-    log.info("TradingView xabari: %s", raw[:300])
-    if isinstance(data, dict):
-        result = await handle_tv_signal(data)
-    else:
-        await broadcast(format_message(data))
-        result = "ok"
-    return web.Response(text=result)
-
-
 async def price_feed(request):
     """MT5 EA narx yuboradi: {"symbol": "XAUUSD", "bid": 4181.2, "ask": 4181.4}"""
     if SECRET and request.query.get("key", "") != SECRET:
@@ -1654,7 +1310,7 @@ async def price_feed(request):
 async def health(_):
     feeds = ", ".join(f"{s}={fmt(v[1])} ({time.time() - v[0]:.0f}s oldin)" for s, v in feed_prices.items())
     ai_state = f"yoqilgan ({ai_check.AI_MODEL})" if ai_check.enabled() else "o'chiq"
-    return web.Response(text=f"Zona bot ishlayapti ✅ ({len(zones)} ta faol zona)\nMT5 narxi: {feeds or 'kelmayapti'}"
+    return web.Response(text=f"Signal bot ishlayapti ✅ ({len(trades)} ta ochiq, {len(pendings)} ta kutilayotgan signal)\nMT5 narxi: {feeds or 'kelmayapti'}"
                              f"\nAvto-signal: {auto['mode']}\nClaude tahlili: {ai_state}")
 
 
@@ -1688,7 +1344,6 @@ async def on_cleanup(app):
 def create_app():
     app = web.Application()
     app.router.add_get("/", health)
-    app.router.add_post("/webhook", webhook)
     app.router.add_post("/price", price_feed)
     app.router.add_post("/indi", indi_feed)
     app.on_startup.append(on_startup)
