@@ -1050,8 +1050,11 @@ HELP = (
 
 
 async def cmd_narx(chat_id, args):
-    if not args:
-        return await send(chat_id, "Namuna: <code>/narx XAUUSD</code>")
+    if not args:  # juftlik yozilmasa — kuzatilayotgan hammasining narxi
+        prices = await fetch_prices(AUTO_SYMBOLS)
+        lines = [f"💰 <b>{esc(s)}</b>: {fmt(prices[s]) if prices.get(s) is not None else 'hozir olib bo‘lmadi'}"
+                 for s in AUTO_SYMBOLS]
+        return await send(chat_id, "\n".join(lines))
     symbol = norm_symbol(args[0])
     p = (await fetch_prices([symbol])).get(symbol)
     if p is None:
@@ -1174,6 +1177,18 @@ async def cmd_help(chat_id, _):
     await send(chat_id, HELP)
 
 
+# Telegram "Menyu" tugmasidagi ro'yxat (oddiy tilda). /mt5, /start menyuda yo'q, lekin ishlaydi.
+MENU = [
+    {"command": "tahlil", "description": "Bozor hozir qanday, signal bormi"},
+    {"command": "signallar", "description": "Ochiq signallar va qancha foydada"},
+    {"command": "hisobot", "description": "Bugungi natija: nechtasi ishladi"},
+    {"command": "avto", "description": "Signal kimga ketadi: test, kanal yoki o'chiq"},
+    {"command": "narx", "description": "Oltin yoki bitcoin narxi: /narx XAUUSD"},
+    {"command": "tuzat", "description": "Narxni Exness bilan tenglash"},
+    {"command": "yopish", "description": "Signalni kuzatishni to'xtatish: /yopish 3"},
+    {"command": "help", "description": "Yordam"},
+]
+
 COMMANDS = {
     "/start": cmd_help,
     "/help": cmd_help,
@@ -1210,17 +1225,7 @@ async def handle_message(msg):
 
 async def poll_loop():
     await tg("deleteWebhook")
-    await tg("setMyCommands", commands=[
-        {"command": "narx", "description": "Hozirgi narx: /narx XAUUSD"},
-        {"command": "signallar", "description": "Kuzatilayotgan signallar (pips)"},
-        {"command": "tuzat", "description": "Narxni Exness'ga moslash: /tuzat XAUUSD 4181.35"},
-        {"command": "yopish", "description": "Signal kuzatuvini to'xtatish: /yopish 3"},
-        {"command": "avto", "description": "Avto-signal: /avto test | kanal | off"},
-        {"command": "tahlil", "description": "Oltin/BTC hozirgi tahlili"},
-        {"command": "mt5", "description": "MT5 narx ulanishi holati"},
-        {"command": "hisobot", "description": "Natijalar: /hisobot, /hisobot kecha, /hisobot 7"},
-        {"command": "help", "description": "Yordam"},
-    ])
+    await tg("setMyCommands", commands=MENU)
     offset = None
     while True:
         try:
