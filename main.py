@@ -108,7 +108,7 @@ KLINES_API = os.environ.get("KLINES_API", "https://data-api.binance.vision/api/v
 BITGET_CANDLES_API = os.environ.get("BITGET_CANDLES_API", "https://api.bitget.com/api/v2/mix/market/candles")
 BITGET_TF = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H", "4h": "4H"}
 AUTO_DISCLAIMER = "⚠️ Bu moliyaviy maslahat emas. Risk — o'zingizda, SL'siz savdo qilmang."
-SHORT_DISCLAIMER = "⚠️ Moliyaviy maslahat emas, SL'siz savdo qilmang."
+SHORT_DISCLAIMER = "⚠️ Moliyaviy maslahat emas. SL'siz savdo qilmang."
 
 # Metallar Bitget (zaxira: gold-api.com) dan, qolganlari Binance'dan olinadi
 METALS = {"XAUUSD": "XAU", "XAGUSD": "XAG"}
@@ -222,31 +222,25 @@ def open_trade(z, price: float, msg_ids: dict):
 
 def trade_head(t) -> str:
     icon = "🟢" if t["side"] == "BUY" else "🔴"
-    return f"{icon} {esc(t['symbol'])} {t['side']} signal bo'yicha"
+    return f"{icon} {esc(t['symbol'])} {t['side']}"
 
 
 def check_trade(t, price: float):
     """(xabar yoki None, yopilsinmi) qaytaradi."""
     move = pips_of(t, price)
     t["best"] = max(t["best"], move)
-    line = f"Kirish: {fmt(t['entry'])} → Hozir: {fmt(price)}"
 
     # 1) SL
     if t["sl"] is not None and ((t["side"] == "BUY" and price <= t["sl"]) or (t["side"] == "SELL" and price >= t["sl"])):
-        sl_pips = pips_of(t, t["sl"])
-        text = [f"❌ <b>SL urildi ({fmt_pips(sl_pips)} pips)</b>", trade_head(t),
-                f"Kirish: {fmt(t['entry'])} → SL: {fmt(t['sl'])}"]
-        if t["best"] >= 1:
-            text.append(f"Eng yaxshi natija: {fmt_pips(t['best'])} pips")
         t["result"], t["exit"] = "SL", t["sl"]
-        return "\n".join(text), True
+        return "\n".join([f"❌ <b>SL urildi</b> · {trade_head(t)}",
+                          f"Zarar: {fmt_pips(pips_of(t, t['sl']))} pips"]), True
 
     # 2) TP
     if t["tp"] is not None and ((t["side"] == "BUY" and price >= t["tp"]) or (t["side"] == "SELL" and price <= t["tp"])):
-        tp_pips = pips_of(t, t["tp"])
         t["result"], t["exit"] = "TP", t["tp"]
-        return "\n".join([f"🏆 <b>TP urildi! {fmt_pips(tp_pips)} pips</b> 🔥", trade_head(t),
-                          f"Kirish: {fmt(t['entry'])} → TP: {fmt(t['tp'])}"]), True
+        return "\n".join([f"🏆 <b>TP urildi!</b> 🔥 · {trade_head(t)}",
+                          f"Foyda: {fmt_pips(pips_of(t, t['tp']))} pips"]), True
 
     # 3) pips maqsadlari (50, 100, ...)
     new_hits = [p for p in PIP_TARGETS if p not in t["hit"] and move >= p]
@@ -254,17 +248,17 @@ def check_trade(t, price: float):
         t["hit"].extend(new_hits)
         top = max(new_hits)
         last = t["tp"] is None and top >= PIP_TARGETS[-1]
-        title = f"🏁 <b>Signal yakunlandi: +{top} pips</b> 🔥" if last else f"✅ <b>+{top} pips</b> 🔥"
         if last:
             t["result"], t["exit"] = "PIPS", price
-        return "\n".join([title, trade_head(t), line]), last
+            return f"🏁 <b>Signal yakunlandi: +{top} pips</b> 🔥 · {trade_head(t)}", True
+        return f"✅ <b>+{top} pips</b> foydada · {trade_head(t)}", False
 
     # 4) vaqt tugadi
     if time.time() - t["opened"] > TRACK_HOURS * 3600:
         log.info("#%s kuzatuv vaqti tugadi (eng yaxshi %.0f pips)", t["id"], t["best"])
         t["result"], t["exit"] = "TIMEOUT", price
-        return "\n".join([f"⌛ <b>Kuzatuv muddati tugadi ({TRACK_HOURS:.0f} soat): {fmt_pips(move)} pips</b>",
-                          trade_head(t), line]), True
+        return "\n".join([f"⌛ <b>Signal yopildi</b> ({TRACK_HOURS:.0f} soat o'tdi) · {trade_head(t)}",
+                          f"Natija: {fmt_pips(move)} pips"]), True
     return None, False
 
 
@@ -608,25 +602,32 @@ def ai_signal(x: dict, price: float, source: str, pending: bool = False) -> dict
 
 def simple_signal_text(symbol, side, entry, sl, tp, *, test=False, strong=False, pending=False,
                        ai=None) -> str:
-    """O'ta sodda signal xabari: yo'nalish, Kirish, TP, SL (+ Claude xulosasi)."""
-    ps = pip_size(symbol, entry)
+    """Oddiy odam tushunadigan signal: qaysi narxdan BUY/SELL, SL va TP qayerga."""
     icon = "🟢" if side == "BUY" else "🔴"
-    head = f"{icon} <b>{side} · {esc(symbol)}</b>" + (" 💪" if strong else "")
     if pending:
-        head = "⏳ " + head + " — kutilmoqda"
-    lines = [
-        head,
-        "",
-        f"📥 Kirish: <b>{fmt(entry)}</b>",
-        f"🎯 TP: <b>{fmt(tp)}</b> ({fmt_pips(abs(tp - entry) / ps)} pips)",
-        f"🛑 SL: <b>{fmt(sl)}</b> ({fmt_pips(-abs(entry - sl) / ps)} pips)",
+        way = "tushganda" if side == "BUY" else "ko'tarilganda"
+        lines = [f"⏳{icon} <b>{esc(symbol)} — {side} (kutilmoqda)</b>", "",
+                 f"✅ Narx <b>{fmt(entry)}</b> ga {way} {side} oling"]
+    else:
+        lines = [f"{icon} <b>{esc(symbol)} — {side}</b>", "",
+                 f"✅ Shu narxdan {side} oling: <b>{fmt(entry)}</b>"]
+    lines += [
+        f"🛑 SL qo'ying: <b>{fmt(sl)}</b>",
+        f"🎯 TP qo'ying: <b>{fmt(tp)}</b>",
     ]
     if pending:
-        way = "tushsa" if side == "BUY" else "ko'tarilsa"
-        lines.append(f"Narx {fmt(entry)} ga {way} kiriladi · {AUTO_PENDING_MIN:.0f} daqiqa kuchda")
+        lines.append(f"⏱ {_duration(AUTO_PENDING_MIN)} ichida shu narxga kelmasa, signal bekor bo'ladi.")
+    if strong:
+        lines.append("💪 Kuchli signal")
     lines += ai_check.verdict_lines(ai, esc)
     lines += ["", ("🧪 Test · " if test else "") + SHORT_DISCLAIMER]
     return "\n".join(lines)
+
+
+def _duration(minutes: float) -> str:
+    if minutes >= 60 and minutes % 60 == 0:
+        return f"{minutes / 60:.0f} soat"
+    return f"{minutes:.0f} daqiqa"
 
 
 def pending_text(p, price, test: bool, ai=None) -> str:
@@ -636,8 +637,8 @@ def pending_text(p, price, test: bool, ai=None) -> str:
 def activated_text(p, price) -> str:
     icon = "🟢" if p["side"] == "BUY" else "🔴"
     return "\n".join([
-        f"✅{icon} <b>{p['side']} AKTIV · {esc(p['symbol'])}</b>",
-        f"📥 Kirish: <b>{fmt(price)}</b> · 🎯 TP: {fmt(p['tp'])} · 🛑 SL: {fmt(p['sl'])}",
+        f"✅{icon} <b>{esc(p['symbol'])} {p['side']} ochildi</b>",
+        f"Narx {fmt(price)} ga yetdi. SL: {fmt(p['sl'])} · TP: {fmt(p['tp'])}",
     ])
 
 
@@ -695,8 +696,8 @@ async def cancel_pending(p, reason: str, count: bool = True):
         history.append({"id": p["id"], "symbol": p["symbol"], "side": p["side"], "auto": True, "setup": p.get("setup"),
                         "stars": p.get("stars"), "entry": p.get("entry"), "exit": None, "result": "NOFILL",
                         "pips": 0.0, "r": None, "opened": p.get("created", time.time()), "closed": time.time()})
-    text = (f"❌ <b>Signal bekor bo'ldi</b>\n{esc(p['symbol'])} {p['side']} (kirish {fmt(p['entry'])})\n"
-            f"Sabab: {esc(reason)}\n<i>Pozitsiya ochmang — bu signal endi kuchda emas.</i>")
+    text = (f"❌ <b>Signal bekor: {esc(p['symbol'])} {p['side']}</b>\n{esc(reason)}\n"
+            "Bu signal bo'yicha savdo ochmang.")
     await broadcast(text, reply_to=p.get("msgs"), chats=p.get("chats"))
 
 
@@ -707,7 +708,7 @@ async def check_pendings(prices: dict) -> bool:
         price = prices.get(p["symbol"])
         buy = p["side"] == "BUY"
         if now > p["expires"]:
-            await cancel_pending(p, f"{AUTO_PENDING_MIN:.0f} daqiqa ichida narx {fmt(p['entry'])} ga yetmadi")
+            await cancel_pending(p, f"{_duration(AUTO_PENDING_MIN)} ichida narx {fmt(p['entry'])} ga kelmadi.")
             done.add(p["id"])
             continue
         if price is None:
@@ -716,7 +717,7 @@ async def check_pendings(prices: dict) -> bool:
         if reached:
             beyond_sl = price <= p["sl"] if buy else price >= p["sl"]
             if beyond_sl:
-                await cancel_pending(p, f"narx kirishdan sakrab SL ({fmt(p['sl'])}) dan o'tib ketdi")
+                await cancel_pending(p, "Narx juda tez yurib, SL dan o'tib ketdi.")
             else:
                 ids = await broadcast(activated_text(p, price), reply_to=p.get("msgs"), chats=p.get("chats"))
                 ids = ids or {str(c): None for c in p.get("chats", [])}  # xabar ketmasa ham kuzatuv o'sha chatlarga
@@ -728,7 +729,7 @@ async def check_pendings(prices: dict) -> bool:
             continue
         missed = price >= p["tp"] if buy else price <= p["tp"]
         if missed:
-            await cancel_pending(p, f"narx kirishga tushmay, TP ({fmt(p['tp'])}) tomonga ketib qoldi")
+            await cancel_pending(p, "Narx kirishga kelmay, boshqa tomonga ketib qoldi.")
             done.add(p["id"])
     if done:
         pendings[:] = [p for p in pendings if p["id"] not in done]
@@ -833,68 +834,84 @@ async def auto_loop():
 
 async def cmd_avto(chat_id, args):
     mode = (args[0].lower() if args else "")
+    detail = mode == "batafsil"
     if mode in ("test", "kanal", "off"):
         if mode == "kanal" and not CHAT_IDS:
-            return await send(chat_id, "❌ CHAT_ID berilmagan, kanalga yuborib bo'lmaydi.")
+            return await send(chat_id, "❌ Kanal ID (CHAT_ID) berilmagan, kanalga yuborib bo'lmaydi.")
         auto["mode"] = mode
         auto_save()
-    elif mode:
+    elif mode and not detail:
         return await send(chat_id, "Namuna: <code>/avto test</code>, <code>/avto kanal</code> yoki <code>/avto off</code>")
-    names = {"test": "🧪 TEST — signal faqat adminga", "kanal": "📢 KANAL — signal CHAT_ID dagi hammaga",
-             "off": "⏸ O'CHIQ"}
-    tg_list = auto_targets()
-    now = time.time()
-    bars = []
-    for s in AUTO_SYMBOLS:
-        t = auto["last_bar"].get(s)
-        bars.append(f"{esc(s)}: " + (f"{(now - t) / 60:.0f} daq oldingi sham" if t else "hali tekshirilmagan"))
+    names = {"test": "🧪 TEST — signallar faqat sizga keladi", "kanal": "📢 KANAL — signallar kanalga keladi",
+             "off": "⏸ O'chiq — signal yuborilmaydi"}
+    today = ", ".join(f"{k} {v} ta" for k, v in auto["count"].items())
     lines = [
-        f"🤖 <b>Avto-signal</b>: {names[auto['mode']]}",
-        f"📈 Kuzatiladi: {esc(', '.join(AUTO_SYMBOLS))} · {AUTO_TF}",
-        f"⭐ Eng kam kuch: {AUTO_MIN_STARS} · tanaffus {AUTO_COOLDOWN / 60:.0f} daq · kuniga ≤ {AUTO_MAX_PER_DAY}/juftlik",
-        (f"📥 Kirish: ⏳ kutiladi (ATR × {AUTO_PULLBACK_ATR:g} qulayroq narx, {AUTO_PENDING_MIN:.0f} daq) · "
-         f"hozir kutayotgan: {len(pendings)}" if AUTO_ENTRY == "pending" and AUTO_PULLBACK_ATR > 0
-         else "📥 Kirish: darrov (market)"),
-        f"📬 Qabul qiluvchilar: {esc(', '.join(tg_list)) if tg_list else 'yo‘q'}",
-        f"📊 Bugun: {esc(', '.join(f'{k} {v}' for k, v in auto['count'].items()) or 'signal bo‘lmadi')}",
-        "🕒 " + "; ".join(bars),
-        "",
-        "<code>/avto test</code> · <code>/avto kanal</code> · <code>/avto off</code> · <code>/tahlil</code>",
+        f"🤖 <b>Avto-signal:</b> {names[auto['mode']]}",
+        f"📈 Kuzatiladi: {esc(', '.join(AUTO_SYMBOLS))}",
+        f"📊 Bugun: {esc(today) if today else 'signal bo‘lmadi'}",
+        f"⏳ Narxni kutayotgan signal: {len(pendings)} ta · 🔄 ochiq: {len(trades)} ta",
+        f"Har juftlikka kuniga ko'pi bilan {AUTO_MAX_PER_DAY} ta signal.",
     ]
+    if detail:  # faqat admin uchun texnik sozlamalar
+        tg_list = auto_targets()
+        now = time.time()
+        bars = [f"{esc(s)}: " + (f"{(now - t) / 60:.0f} daq oldingi sham" if (t := auto["last_bar"].get(s)) else "hali tekshirilmagan")
+                for s in AUTO_SYMBOLS]
+        lines += [
+            "",
+            "<b>Texnik sozlamalar:</b>",
+            f"Taymfreym {AUTO_TF} · eng kam kuch {AUTO_MIN_STARS} · tanaffus {AUTO_COOLDOWN / 60:.0f} daq",
+            (f"Kirish: kutiladi (ATR × {AUTO_PULLBACK_ATR:g}, {AUTO_PENDING_MIN:.0f} daq)"
+             if AUTO_ENTRY == "pending" and AUTO_PULLBACK_ATR > 0 else "Kirish: darrov (market)"),
+            f"Qabul qiluvchilar: {esc(', '.join(tg_list)) if tg_list else 'yo‘q'}",
+            "; ".join(bars),
+        ]
+    lines += ["", "O'zgartirish: <code>/avto test</code> · <code>/avto kanal</code> · <code>/avto off</code>"]
     await send(chat_id, "\n".join(lines))
 
 
 async def cmd_tahlil(chat_id, args):
-    """Hozirgi bozor holati — signal bo'lmasa ham sababini ko'rsatadi (test uchun)."""
-    symbols = [norm_symbol(a) for a in args] or AUTO_SYMBOLS
+    """Hozirgi bozor holati oddiy so'zlar bilan. /tahlil batafsil — texnik raqamlar ham (admin uchun)."""
+    detail = any(a.lower() == "batafsil" for a in args)
+    symbols = [norm_symbol(a) for a in args if a.lower() != "batafsil"] or AUTO_SYMBOLS
     for sym in symbols:
         try:
             candles = await fetch_candles(sym)
             res = strategy.analyze(candles, PARAMS)
         except Exception as e:
-            await send(chat_id, f"❌ {esc(sym)}: shamlar olinmadi ({esc(e)})")
+            log.warning("/tahlil %s: shamlar olinmadi: %s", sym, e)
+            await send(chat_id, f"❌ {esc(sym)}: hozir ma'lumot olib bo'lmadi, birozdan keyin urinib ko'ring.")
             continue
         if not res.get("ok"):
-            await send(chat_id, f"❌ {esc(sym)}: {esc(res.get('why'))}")
+            await send(chat_id, f"❌ {esc(sym)}: ma'lumot yetarli emas, birozdan keyin urinib ko'ring.")
             continue
-        trend = {"UP": "⬆️ yuqoriga", "DOWN": "⬇️ pastga", "FLAT": "➡️ yon (aniq emas)"}[res["trend"]]
+        price = (await fetch_prices([sym])).get(sym) or res["price"]
+        trend = {"UP": "📈 Bozor yuqoriga qarab ketyapti", "DOWN": "📉 Bozor pastga qarab ketyapti",
+                 "FLAT": "↔️ Bozorda aniq yo'nalish yo'q"}[res["trend"]]
+        hours = PARAMS.lookback * TF_SECONDS[AUTO_TF] / 3600
+        shift = offset_for(sym, "Bitget") if sym in BITGET_SYMBOLS else 0.0  # /tuzat farqi shamlarga ham
+        lines = [f"📊 <b>{esc(sym)}</b>", f"💰 Narx: <b>{fmt(price)}</b>", trend,
+                 f"Oxirgi {hours:g} soatda: {fmt(res['lo'] + shift)} – {fmt(res['hi'] + shift)}"]
+        if res["rsi"] <= 30:
+            lines.append("Narx juda ko'p tushib ketgan, orqaga qaytishi mumkin.")
+        elif res["rsi"] >= 70:
+            lines.append("Narx juda ko'p ko'tarilgan, orqaga qaytishi mumkin.")
         age = (time.time() - (res["t"] + TF_SECONDS[AUTO_TF])) / 60
-        vr = f"{res['vol_ratio']:.1f}x" if res["vol_ratio"] is not None else "—"
-        lines = [
-            f"📊 <b>{esc(sym)}</b> · {AUTO_TF}",
-            f"💰 Oxirgi sham yopilishi: {fmt(res['price'])} ({age:.0f} daq oldin)",
-            f"📈 Trend: {trend} (EMA{PARAMS.ema_fast}/{PARAMS.ema_slow})",
-            f"RSI: {res['rsi']:.0f} · ATR: {fmt(res['atr'])} · Hajm: {vr}",
-            f"{PARAMS.lookback} sham oralig'i: {fmt(res['lo'])} – {fmt(res['hi'])}",
-        ]
         if age > 3 * TF_SECONDS[AUTO_TF] / 60:
-            lines.append("⏸ Ma'lumot eski — bozor yopiq bo'lishi mumkin.")
+            lines.append("⏸ Bozor hozir yopiq bo'lishi mumkin.")
         sig = res["signal"]
         if sig:
-            lines.append(f"🔔 <b>Hozir signal bor:</b> {sig['side']} · {sig['setup']} · {strategy.stars_text(sig['stars'])}")
-            lines.append(f"📝 {esc(sig['reason'])}")
+            lines.append(f"🔔 <b>Hozir {sig['side']} signali bor</b> — tez orada keladi.")
         else:
-            lines.append("🔕 Signal yo'q: " + esc("; ".join(res["notes"])))
+            lines.append("🔕 Hozir signal yo'q: kirish uchun qulay joy yo'q. Bot kuzatishda davom etadi.")
+        if detail:  # faqat admin uchun
+            vr = f"{res['vol_ratio']:.1f}x" if res["vol_ratio"] is not None else "—"
+            lines += ["", f"<i>Texnik: EMA{PARAMS.ema_fast}/{PARAMS.ema_slow} · RSI {res['rsi']:.0f} · "
+                          f"ATR {fmt(res['atr'])} · hajm {vr} · sham {age:.0f} daq oldin</i>"]
+            if sig:
+                lines.append(f"<i>{esc(sig['setup'])} · {strategy.stars_text(sig['stars'])} · {esc(sig['reason'])}</i>")
+            else:
+                lines.append(f"<i>{esc('; '.join(res['notes']))}</i>")
         await send(chat_id, "\n".join(lines))
 
 
@@ -915,8 +932,8 @@ def record_history(t):
 
 
 def _row(b) -> str:
-    extra = f", boshqa {b['other']}" if b["other"] else ""
-    return f"{b['n']} ta (TP {b['tp']}, SL {b['sl']}{extra})"
+    extra = f", ⌛ {b['other']}" if b["other"] else ""
+    return f"{b['n']} ta (✅ {b['tp']}, ❌ {b['sl']}{extra})"
 
 
 def report_text(entries, title: str, live=None) -> str:
@@ -1018,21 +1035,17 @@ async def cmd_hisobot(chat_id, args):
 
 HELP = (
     "🤖 <b>Signal bot</b> — oltin va bitcoin\n\n"
-    "Signal faqat vaziyat bo'lganda keladi: MT4 indikatori (FL03) yoki avto-strategiya topganda. "
-    "Har bir signalga Claude tahlili qo'shiladi (TASDIQ yoki KUCHSIZ).\n\n"
+    "Bot bozorni o'zi kuzatadi va qulay vaziyat bo'lganda signal yuboradi: "
+    "qaysi narxdan BUY yoki SELL olish, SL va TP ni qayerga qo'yish. Har signal grafik rasmi bilan keladi.\n\n"
     "<b>Buyruqlar:</b>\n"
-    "/signallar — ochiq signallar va necha pips yurgani\n"
-    "<code>/yopish 3</code> — 3-raqamli signal kuzatuvini to'xtatish\n"
-    "/hisobot — bugungi natija · <code>/hisobot kecha</code> · <code>/hisobot 7</code> (oxirgi 7 kun). "
-    "Avtomatik hisobot har kuni 23:00 da keladi: nechta signal, nechtasi ishladi, nechtasi ishlamadi.\n"
-    "/avto — holat · <code>/avto test</code> (faqat sizga) · <code>/avto kanal</code> (hammaga) · <code>/avto off</code>\n"
-    "/tahlil — hozirgi bozor holati va signal bo'lmasa sababi\n"
+    "/tahlil — bozor hozir qanday, signal bormi\n"
+    "/signallar — ochiq signallar va qancha foydada\n"
+    "/hisobot — bugungi natija (nechta ishladi, nechtasi yo'q). Har kuni 23:00 da o'zi keladi\n"
+    "/avto — signallar kimga ketyapti · <code>/avto test</code> (faqat sizga) · <code>/avto kanal</code> · <code>/avto off</code>\n"
     "<code>/narx XAUUSD</code> — hozirgi narx\n"
     "<code>/tuzat XAUUSD 4181.35</code> — narxni Exness'ga moslash\n"
-    "/mt5 — MT5 (Exness) narxi ulanganmi va farqi qancha\n\n"
-    "<b>Signaldan keyin:</b> bot narxni kuzatadi, +50, +100 pips, TP va SL ni "
-    "signal postiga reply qilib yozadi.\n"
-    "XAUUSD'da 1 pip = 0.10$ (100 pips = 10$)."
+    "<code>/yopish 3</code> — 3-signalni kuzatishni to'xtatish\n\n"
+    "Texnik raqamlar kerak bo'lsa: <code>/tahlil batafsil</code>, <code>/avto batafsil</code>, /mt5"
 )
 
 
@@ -1082,7 +1095,7 @@ async def cmd_yopish(chat_id, args):
         return await send(chat_id, "Namuna: <code>/yopish 3</code>")
     before = len(trades) + len(pendings)
     for p in [p for p in pendings if p["id"] in ids]:
-        await cancel_pending(p, "admin bekor qildi (/yopish)", count=False)
+        await cancel_pending(p, "Admin bekor qildi.", count=False)
     pendings[:] = [p for p in pendings if p["id"] not in ids]
     trades[:] = [t for t in trades if t["id"] not in ids]
     save_zones()

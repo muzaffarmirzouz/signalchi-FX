@@ -52,8 +52,10 @@ SYSTEM = (
     "- TASDIQ: signal yo'nalishi yuqori taymfreym trendi bilan bir tomonda yoki tuzilma uni aniq qo'llaydi.\n"
     "- KUCHSIZ: signal trendga qarshi, narx kuchli darajaga taqalib turibdi, TP yo'lida jiddiy to'siq bor "
     "yoki bozor aniq yo'nalishsiz.\n"
-    "Javobing qisqa bo'lsin. `sabab` — o'zbek tilida (lotin), bitta qisqa gap, 140 belgidan oshmasin, "
-    "aniq daraja yoki trend nomi bilan. `ishonch` — 0 dan 100 gacha butun son. "
+    "Javobing qisqa bo'lsin. `sabab` — o'zbek tilida (lotin), bitta qisqa gap, 120 belgidan oshmasin, "
+    "savdoni bilmaydigan oddiy odam tushunadigan so'zlar bilan. Texnik atamalarni yozma (EMA, RSI, ATR, "
+    "breakout, momentum, taymfreym kabi). Masalan: \"Narx kun bo'yi o'syapti, BUY shu yo'nalishda\" yoki "
+    "\"Narx pastga ketyapti, BUY unga qarshi\". `ishonch` — 0 dan 100 gacha butun son. "
     "Sham ma'lumotlari Bitget/Binance'dan, broker narxidan bir necha punkt farq qilishi mumkin — "
     "nisbiy tuzilmaga qara. Bu faqat tahlil, savdo maslahati yoki buyruq emas."
 )
@@ -198,9 +200,10 @@ def verdict_lines(v, esc=lambda s: s) -> list:
     """Signal xabariga qo'shiladigan qatorlar. v None bo'lsa — bo'sh ro'yxat."""
     if not v:
         return []
-    conf = f" · ishonch {v['confidence']}%" if v.get("confidence") is not None else ""
-    head = "✅ <b>TASDIQLANDI</b>" if v["verdict"] == "TASDIQ" else "⚠️ <b>KUCHSIZ</b>"
-    lines = [f"🧠 Claude tahlili: {head}{conf}"]
+    conf = f" ({v['confidence']}%)" if v.get("confidence") is not None else ""
+    head = ("✅ <b>ishonchli signal</b>" if v["verdict"] == "TASDIQ"
+            else "⚠️ <b>ehtiyot bo'ling, signal kuchsiz</b>")
+    lines = [f"🧠 Claude: {head}{conf}"]
     if v.get("reason"):
         lines.append(f"💬 {esc(v['reason'])}")
     return lines

@@ -229,19 +229,22 @@ Har bir yangi signal grafik rasmi bilan keladi: oxirgi 60 ta sham, ko'k chiziq �
 yashil — **TP**, qizil — **SL**. Rasm ostidagi izoh o'ta sodda:
 
 ```
-🟢 BUY · XAUUSD 💪
+🟢 XAUUSD — BUY
 
-📥 Kirish: 4 172
-🎯 TP: 4 192 (+200 pips)
-🛑 SL: 4 163 (-90 pips)
-🧠 Claude tahlili: ✅ TASDIQLANDI · ishonch 72%
-💬 4h trend yuqoriga, kirish 1h qo'llab-quvvatlash ustida
+✅ Shu narxdan BUY oling: 4 172
+🛑 SL qo'ying: 4 163
+🎯 TP qo'ying: 4 192
+🧠 Claude: ✅ ishonchli signal (72%)
+💬 Narx kun bo'yi o'syapti, BUY shu yo'nalishda
 
-🧪 Test · ⚠️ Moliyaviy maslahat emas, SL'siz savdo qilmang.
+🧪 Test · ⚠️ Moliyaviy maslahat emas. SL'siz savdo qilmang.
 ```
 
-Kutiladigan (pending) signalda sarlavha "⏳ ... — kutilmoqda" bo'ladi va narx kirishga yetganda
-"✅ BUY AKTIV" xabari keladi. Grafik chizilmasa yoki Telegram rasmni qabul qilmasa, signal shu matn bilan
+Barcha xabarlar oddiy tilda: texnik atamalar (EMA, RSI, ATR, setap, qabul qiluvchi ID'lari) faqat
+`/tahlil batafsil` va `/avto batafsil` da ko'rinadi.
+
+Kutiladigan (pending) signalda "Narx 4 172 ga tushganda BUY oling" deyiladi va narx yetganda
+"✅ XAUUSD BUY ochildi" xabari keladi. Grafik chizilmasa yoki Telegram rasmni qabul qilmasa, signal shu matn bilan
 rasmsiz ketadi. Shamlar Bitget/Binance'dan, `/tuzat` farqi oltin shamlariga qo'shiladi.
 
 | Nomi | Qiymati |
