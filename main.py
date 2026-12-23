@@ -50,6 +50,7 @@ from aiohttp import web, ClientSession, ClientTimeout
 
 import strategy
 import report
+import ai_check
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zona-bot")
@@ -86,7 +87,7 @@ for _item in os.environ.get("PIP_SIZES", "").split(","):
 AUTO_FILE = DATA_DIR / "auto_state.json"
 AUTO_SYMBOLS = [s for s in (x.strip().upper() for x in os.environ.get("AUTO_SYMBOLS", "XAUUSD,BTCUSDT").split(",")) if s]
 AUTO_TF = os.environ.get("AUTO_TF", "15m").strip().lower()
-TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}
+TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400}
 if AUTO_TF not in TF_SECONDS:
     AUTO_TF = "15m"
 AUTO_INTERVAL = float(os.environ.get("AUTO_INTERVAL", 60))
@@ -104,7 +105,7 @@ REPORT_HOUR = int(os.environ.get("REPORT_HOUR", 23))
 TZ_HOURS = float(os.environ.get("TZ_HOURS", 5))
 KLINES_API = os.environ.get("KLINES_API", "https://data-api.binance.vision/api/v3/klines")
 BITGET_CANDLES_API = os.environ.get("BITGET_CANDLES_API", "https://api.bitget.com/api/v2/mix/market/candles")
-BITGET_TF = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H"}
+BITGET_TF = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H", "4h": "4H"}
 AUTO_DISCLAIMER = "⚠️ Bu moliyaviy maslahat emas. Risk — o'zingizda, SL'siz savdo qilmang."
 
 # Metallar Bitget (zaxira: gold-api.com) dan, qolganlari Binance'dan olinadi
@@ -706,7 +707,14 @@ async def fetch_candles(symbol: str, tf: str = None, limit: int = 200):
     return [c for c in rows if c["t"] + step <= now + 2]  # hali shakllanayotgan shamni tashlaymiz
 
 
-def auto_signal_text(symbol, price, sig, sl, tp, test: bool) -> str:
+def ai_signal(x: dict, price: float, source: str, pending: bool = False) -> dict:
+    """Claude tahlili uchun signal ma'lumoti (ai_check.review ga beriladi)."""
+    return {"symbol": x["symbol"], "side": x["side"], "entry": x.get("entry", price), "sl": x["sl"], "tp": x["tp"],
+            "price": price, "strong": bool(x.get("strong")), "setup": x.get("setup"), "reason": x.get("reason"),
+            "source": source, "pending": pending}
+
+
+def auto_signal_text(symbol, price, sig, sl, tp, test: bool, ai=None) -> str:
     ps = pip_size(symbol, price)
     rr = sig["tp_dist"] / sig["sl_dist"]
     setup = {"breakout": "Breakout (yorib o'tish)", "reversal": "RSI qaytishi"}.get(sig["setup"], sig["setup"])
@@ -721,6 +729,7 @@ def auto_signal_text(symbol, price, sig, sl, tp, test: bool) -> str:
         f"⚖️ Risk : Foyda = 1 : {rr:.2f}",
         f"📊 Setap: {setup} · Kuch: {strategy.stars_text(sig['stars'])}",
         f"📝 {esc(sig['reason'])}",
+        *ai_check.verdict_lines(ai, esc),
         "",
         AUTO_DISCLAIMER,
     ]
@@ -736,7 +745,7 @@ def _rr_lines(symbol, entry, sl, tp, sl_dist, tp_dist):
     ]
 
 
-def pending_text(p, price, test: bool) -> str:
+def pending_text(p, price, test: bool, ai=None) -> str:
     icon = "🟢" if p["side"] == "BUY" else "🔴"
     setup = {"breakout": "Breakout (yorib o'tish)", "reversal": "RSI qaytishi"}.get(p["setup"], p["setup"])
     way = "tushganda" if p["side"] == "BUY" else "ko'tarilganda"
@@ -750,6 +759,7 @@ def pending_text(p, price, test: bool) -> str:
         *_rr_lines(p["symbol"], p["entry"], p["sl"], p["tp"], p["sl_dist"], p["tp_dist"]),
         f"📊 Setap: {setup} · Kuch: {strategy.stars_text(p['stars'])}",
         f"📝 {esc(p['reason'])}",
+        *ai_check.verdict_lines(ai, esc),
         "",
         f"⏱ {AUTO_PENDING_MIN:.0f} daqiqada yetmasa yoki narx kirishsiz {fmt(p['tp'])} ga ketsa — signal bekor bo'ladi.",
         AUTO_DISCLAIMER,
@@ -862,7 +872,8 @@ async def auto_check_once():
             p = {"id": next_id, "symbol": sym, "side": sig["side"], "setup": sig["setup"], "stars": sig["stars"],
                  "reason": sig["reason"], "entry": entry, "sl": sl, "tp": tp, "sl_dist": sig["sl_dist"],
                  "tp_dist": sig["tp_dist"], "created": time.time(), "expires": time.time() + AUTO_PENDING_MIN * 60}
-            msg_ids = await broadcast(pending_text(p, price, auto["mode"] == "test"), chats=targets)
+            p["ai"] = await ai_check.review(ai_signal(p, price, "avto-signal (strategy.py)", pending=True), fetch_candles)
+            msg_ids = await broadcast(pending_text(p, price, auto["mode"] == "test", p["ai"]), chats=targets)
             if not msg_ids:
                 continue
             p["msgs"], p["chats"] = msg_ids, [str(c) for c in msg_ids]
@@ -877,7 +888,9 @@ async def auto_check_once():
         sl, tp = strategy.levels(sig["side"], price, sig["sl_dist"], sig["tp_dist"])
         z = {"id": next_id, "symbol": sym, "side": sig["side"], "sl": sl, "tp": tp, "auto": True,
              "setup": sig["setup"], "stars": sig["stars"]}
-        msg_ids = await broadcast(auto_signal_text(sym, price, sig, sl, tp, auto["mode"] == "test"), chats=targets)
+        ai = await ai_check.review(ai_signal({**z, "entry": price, "reason": sig["reason"]}, price,
+                                             "avto-signal (strategy.py)"), fetch_candles)
+        msg_ids = await broadcast(auto_signal_text(sym, price, sig, sl, tp, auto["mode"] == "test", ai), chats=targets)
         if not msg_ids:
             continue
         open_trade(z, price, msg_ids)
@@ -1553,6 +1566,8 @@ async def handle_indi_signal(data: dict) -> str:
         return "narx yo'q"
     sl, tp = strategy.levels(side, price, sl_d, tp_d)
     targets = auto_targets() or test_targets()
+    ai = await ai_check.review(ai_signal({"symbol": symbol, "side": side, "sl": sl, "tp": tp, "strong": strong},
+                                         price, f"MT4 indikatori ({name})"), fetch_candles)
     ps = pip_size(symbol, price)
     text = "\n".join([
         side_header(side),
@@ -1561,13 +1576,15 @@ async def handle_indi_signal(data: dict) -> str:
         f"📈 Juftlik: <b>{esc(symbol)}</b>",
         f"💰 Kirish: <b>{fmt(price)}</b>",
         *_rr_lines(symbol, price, sl, tp, sl_d, tp_d),
+        *ai_check.verdict_lines(ai, esc),
         "",
         AUTO_DISCLAIMER,
     ])
     msg_ids = await broadcast(text, chats=targets)
     if not msg_ids:
         return "yuboriladigan chat yo'q"
-    z = {"id": next_id, "symbol": symbol, "side": side, "sl": sl, "tp": tp, "src": "indikator", "strong": strong}
+    z = {"id": next_id, "symbol": symbol, "side": side, "sl": sl, "tp": tp, "src": "indikator", "strong": strong,
+         "ai": (ai or {}).get("verdict")}
     next_id += 1
     open_trade(z, price, msg_ids)
     save_zones()
@@ -1636,7 +1653,9 @@ async def price_feed(request):
 
 async def health(_):
     feeds = ", ".join(f"{s}={fmt(v[1])} ({time.time() - v[0]:.0f}s oldin)" for s, v in feed_prices.items())
-    return web.Response(text=f"Zona bot ishlayapti ✅ ({len(zones)} ta faol zona)\nMT5 narxi: {feeds or 'kelmayapti'}\nAvto-signal: {auto['mode']}")
+    ai_state = f"yoqilgan ({ai_check.AI_MODEL})" if ai_check.enabled() else "o'chiq"
+    return web.Response(text=f"Zona bot ishlayapti ✅ ({len(zones)} ta faol zona)\nMT5 narxi: {feeds or 'kelmayapti'}"
+                             f"\nAvto-signal: {auto['mode']}\nClaude tahlili: {ai_state}")
 
 
 # ───────────────────────── ishga tushirish ─────────────────────────
