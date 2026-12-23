@@ -1,10 +1,14 @@
-# TradingView Zona Signal Bot
+# Signalchi-FX — oltin va bitcoin signal boti
 
-TradingView'da chizgan zonangizga narx yetganda Telegram'ga signal yuboradi.
+Signal faqat vaziyat bo'lganda keladi, ikki manbadan:
 
 ```
-TradingView alert  ──webhook──►  Railway (main.py)  ──►  Telegram
+MT4 indikatori (FL03) ──/indi──┐
+                               ├─► Claude tahlili ─► Telegram ─► TP/SL kuzatuvi ─► 23:00 hisobot
+Avto-strategiya (strategy.py) ─┘
 ```
+
+TradingView zona signallari va `/zona`, `/buy`, `/sell` qo'lda signallari olib tashlangan (2026-12).
 
 ## 1. Telegram tomoni
 
@@ -28,57 +32,6 @@ TradingView alert  ──webhook──►  Railway (main.py)  ──►  Telegra
 4. **Settings → Networking → Generate Domain** bosing. Sizga shunaqa manzil beradi:
    `https://zona-bot-production.up.railway.app`
 5. Brauzerda shu manzilni oching — "Zona bot ishlayapti ✅" chiqsa, tayyor.
-
-## 3. TradingView tomoni
-
-1. Chartda zonani **Rectangle** (to'rtburchak) yoki **Horizontal Line** bilan chizing.
-2. Chizmaga o'ng tugma → **Add alert on Rectangle** (yoki Alt+A).
-3. **Condition:** `Entering` (zonaga kirdi) — yoki chiziq uchun `Crossing`.
-4. **Trigger:** `Only once` (bir marta) yoki `Once per bar close` (har sham yopilganda).
-5. **Notifications** → **Webhook URL** ni yoqing va yozing:
-
-```
-https://SIZNING-MANZIL.up.railway.app/webhook?key=zona2026xyz
-```
-
-6. **Message** maydoniga shuni qo'ying (zona va izohni har alert uchun o'zgartirasiz):
-
-```json
-{
-  "signal": "SOTISH zonasi",
-  "ticker": "{{ticker}}",
-  "price": "{{close}}",
-  "zona": "65000 - 66000",
-  "interval": "{{interval}}",
-  "vaqt": "{{timenow}}",
-  "izoh": "Qarshilik zonasi, reaksiyani kuting"
-}
-```
-
-Telegram'ga shunday keladi:
-
-```
-🔔 Zona signali
-
-🚦 Signal: SOTISH zonasi
-📈 Juftlik: BTCUSDT
-💰 Narx: 65012.5
-📍 Zona: 65000 - 66000
-⏱ Taymfreym: 15
-🕒 Vaqt: 2026-09-30T10:15:00Z
-📝 Izoh: Qarshilik zonasi, reaksiyani kuting
-```
-
-Message'ga JSON emas, oddiy matn yozsangiz ham ishlaydi — shunchaki o'sha matn keladi.
-
-## Eslatmalar
-
-- `{{timenow}}` UTC vaqtda keladi (Toshkent vaqti = UTC + 5).
-- Maydonlardan keraksizini o'chirib tashlashingiz yoki o'zingiznikini qo'shishingiz mumkin — bot hammasini ko'rsatadi.
-- Maxfiy so'z (`key`) noto'g'ri bo'lsa bot so'rovni rad etadi, shuning uchun manzilni hech kimga bermang.
-- TradingView webhook faqat standart portlarga (443) yuboradi — Railway domeni shunga mos.
-
----
 
 ## 🤖 Avto-signal (oltin + bitcoin)
 
@@ -205,26 +158,25 @@ Bot har signalning natijasini o'zi yozib boradi: **TP**, **SL**, vaqt tugashi yo
 Har kuni **23:00 da** (Toshkent vaqti) hisobot yuboradi:
 
 ```
-📊 Kunlik hisobot — 11.11.2026 · 🧪 TEST rejimi
+📊 Kunlik hisobot — 23.12.2026 · 🧪 TEST rejimi
 
-Yopilgan signallar: 10 ta → ✅ TP: 5 · ❌ SL: 5
-🎯 Yutuq: 50% · Jami natija: +3.3R
+Jami signal: 8 ta
+✅ Ishladi (TP): 5
+❌ Ishlamadi (SL): 3
+🎯 Yutuq: 63%
 
-🟢 BUY: 5 ta (TP 3, SL 2)
-🔴 SELL: 5 ta (TP 2, SL 3)
-📈 XAUUSD: 7 ta (TP 4, SL 3) · +235 pips
-📈 BTCUSDT: 3 ta (TP 1, SL 2) · −40 pips
-
-🏆 Eng yaxshisi: ... · 💔 Eng yomoni: ...
+📈 XAUUSD: 6 ta (TP 4, SL 2) · +235 pips
+📈 BTCUSDT: 2 ta (TP 1, SL 1) · +40 pips
+🤖 Avto-signal: 3 ta (TP 2, SL 1)
+📡 Indikator: 5 ta (TP 3, SL 2) · 💪 kuchli: 2 ta (TP 2, SL 0)
+🧠 Claude tasdiqlagan: 5 ta (TP 4, SL 1) · kuchsiz degan: 3 ta (TP 1, SL 2)
 ⏳ Kirish narxiga yetmay bekor bo'lgan: 2 ta
 🔄 Hali ochiq: XAUUSD BUY · hozir +10 pips
 ```
 
-- Hisobot **hamma** signalni sanaydi (yutgan ham, yutqazgan ham). Jami natija **R** da: SL = −1R, TP = +1.3…1.7R.
-  Pips faqat har juftlik uchun alohida (oltin va bitcoin pips'larini qo'shib bo'lmaydi).
+- Hisobot **hamma** signalni sanaydi (avto + indikator, yutgan ham, yutqazgan ham). Pips faqat juftlik bo'yicha alohida.
 - Test rejimida hisobot faqat adminga, `/avto kanal` rejimida `CHAT_ID` dagi hammaga (kanalga) boradi.
 - **Qo'lda buyruq:** `/hisobot` (bugun, hozirgacha) · `/hisobot kecha` · `/hisobot 7` (oxirgi 7 kun).
-- Zona/TradingView/`/buy` `/sell` signallari asosiy statistikaga kirmaydi, alohida bitta qator bo'ladi.
 - Sozlash: `REPORT_HOUR` (standart 23), `TZ_HOURS` (standart 5 — Toshkent).
 
 > ⚠️ **Muhim:** natijalar `zones.json`, hisobot belgisi `auto_state.json` da saqlanadi. Railway'da **Volume** ulab

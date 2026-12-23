@@ -146,7 +146,7 @@ class IndiSignalTests(unittest.TestCase):
             return verdict
 
         main.trades.clear()
-        main.recent_tv.clear()
+        main.recent_indi.clear()
         with mock.patch.object(main, "broadcast", fake_broadcast), \
                 mock.patch.object(main, "fetch_prices", fake_prices), \
                 mock.patch.object(main, "save_zones", lambda: None), \
