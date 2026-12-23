@@ -202,8 +202,6 @@ Claude qisqa xulosa qaytaradi (ishonchli yoki kuchsiz). Standart bo'yicha u sign
 ko'rinmaydi: natijasi tarixga yoziladi va kunlik hisobotda "🧠 Claude tasdiqlagan / kuchsiz degan" qatorida
 chiqadi. Signal xabarida ko'rsatish uchun `AI_SHOW=on`.
 
-yoki `⚠️ KUCHSIZ` — signal trendga qarshi yoki yo'lida kuchli daraja bor.
-
 Bu faqat matnli tahlil: bot hech qanday savdo ochmaydi. Claude javob bermasa, xato bersa
 yoki `AI_TIMEOUT` soniyada ulgurmasa, signal odatdagidek (tahlilsiz) yuboriladi.
 
