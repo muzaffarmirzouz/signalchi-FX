@@ -241,3 +241,32 @@ Indikatori strelka chizadigan MT4 (yoki MT5) dan signalni botga yuborish: `mt4/Z
 - Faqat **yopilgan sham** (`InpShift=1`) o'qiladi. SL/TP = ATR × koeffitsiyent (bot o'z narxiga qo'yadi).
 - Hisobotda indikator signallari avto-signaldan **alohida** qatorda chiqadi (`📡 Indikator signallari`).
 - **💪 Kuchli signal** = BrainTrend strelkasi + `FL03` nuqtasi (oxirgi `InpConfWindow` shamda). Sozlamalar: `InpConfirm` (`FL03`, bo'sh = o'chirilgan), `InpConfBuyBuffer` (0 = ko'k nuqta), `InpConfSellBuffer` (1 = sariq nuqta), `InpOnlyStrong` (true = faqat kuchli signallar yuboriladi). Nuqtaning qaysi yo'nalishni bildirishi jurnaldagi "SKAN (tasdiq)" qatorlari va grafik bilan solishtirib tekshiriladi. Hisobotda "shundan kuchli" qatori alohida chiqadi.
+
+## Claude tahlili (signalni tasdiqlash)
+
+Har bir avto-signal va MT4 indikatori signali yuborilishidan oldin bot uni Claude'ga beradi:
+signal (yo'nalish, kirish, SL, TP, kuchli belgisi) + 15m, 1h, 4h dagi oxirgi shamlar.
+Claude qisqa xulosa qaytaradi va u signal xabariga qo'shiladi:
+
+```
+🧠 Claude tahlili: ✅ TASDIQLANDI · ishonch 72%
+💬 4h trend yuqoriga, kirish 1h qo'llab-quvvatlash ustida
+```
+
+yoki `⚠️ KUCHSIZ` — signal trendga qarshi yoki yo'lida kuchli daraja bor.
+
+Bu faqat matnli tahlil: bot hech qanday savdo ochmaydi. Claude javob bermasa, xato bersa
+yoki `AI_TIMEOUT` soniyada ulgurmasa, signal odatdagidek (tahlilsiz) yuboriladi.
+
+| Nomi | Qiymati |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude API kaliti (platform.claude.com). Bo'lmasa tahlil o'chiq |
+| `AI_CHECK` | `on` (standart) yoki `off` |
+| `AI_MODEL` | standart `claude-opus-5-6` |
+| `AI_EFFORT` | `low` (standart), `medium`, `high` |
+| `AI_TIMEOUT` | Claude'ni necha soniya kutish, standart 15 |
+| `AI_TFS` | taymfreymlar, standart `15m,1h,4h` |
+| `AI_CANDLES` | har taymfreymdan shamlar soni, standart 30 |
+| `AI_FALLBACKS` | `default` (Claude rad etsa server boshqa modelda urinadi) yoki `off` |
+
+Holatni bot manzilining bosh sahifasida ko'rasiz: "Claude tahlili: yoqilgan (...)".
