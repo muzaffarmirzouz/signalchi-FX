@@ -66,7 +66,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(ai_check.verdict_lines(None), [])
         lines = ai_check.verdict_lines({"verdict": "KUCHSIZ", "reason": "<4h> trendga qarshi", "confidence": 40},
                                        main.esc)
-        self.assertIn("KUCHSIZ", lines[0])
+        self.assertIn("kuchsiz", lines[0])
         self.assertIn("40%", lines[0])
         self.assertIn("&lt;4h&gt;", lines[1])
 
@@ -164,14 +164,14 @@ class IndiSignalTests(unittest.TestCase):
     def test_with_verdict(self):
         res, sent = self.send_indi({"verdict": "TASDIQ", "reason": "4h trend yuqoriga", "confidence": 75})
         self.assertEqual(res, "ok")
-        self.assertIn("Claude tahlili", sent[0])
-        self.assertIn("TASDIQLANDI", sent[0])
+        self.assertIn("🧠 Claude", sent[0])
+        self.assertIn("ishonchli signal", sent[0])
 
     def test_without_verdict_still_sent(self):
         res, sent = self.send_indi(None)
         self.assertEqual(res, "ok")
         self.assertEqual(len(sent), 1)
-        self.assertNotIn("Claude tahlili", sent[0])
+        self.assertNotIn("Claude", sent[0])
 
 
 if __name__ == "__main__":
