@@ -15,6 +15,7 @@ Railway Variables:
   AI_TFS            - Claude'ga beriladigan taymfreymlar, standart "15m,1h,4h"
   AI_CANDLES        - har bir taymfreymdan nechta oxirgi sham, standart 30
   AI_FALLBACKS      - "default" (standart: Claude rad etsa server boshqa modelda qayta urinadi) | "off"
+  AI_SHOW           - "off" (standart: xulosa signal xabarida ko'rinmaydi, faqat hisobotda) | "on"
 """
 import asyncio
 import json
@@ -30,6 +31,8 @@ AI_TIMEOUT = float(os.environ.get("AI_TIMEOUT", 15))
 AI_TFS = [t.strip().lower() for t in os.environ.get("AI_TFS", "15m,1h,4h").split(",") if t.strip()]
 AI_CANDLES = int(os.environ.get("AI_CANDLES", 30))
 AI_FALLBACKS = os.environ.get("AI_FALLBACKS", "default").strip().lower()
+# Xulosa signal xabarida ko'rinsinmi. Standart: yo'q — faqat kunlik hisobotda "Claude tasdiqlagan" qatori.
+SHOW_IN_SIGNAL = os.environ.get("AI_SHOW", "off").strip().lower() in ("on", "1", "true", "yes")
 
 VERDICTS = ("TASDIQ", "KUCHSIZ")
 
