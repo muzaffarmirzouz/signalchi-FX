@@ -222,3 +222,29 @@ yoki `AI_TIMEOUT` soniyada ulgurmasa, signal odatdagidek (tahlilsiz) yuboriladi.
 | `AI_FALLBACKS` | `default` (Claude rad etsa server boshqa modelda urinadi) yoki `off` |
 
 Holatni bot manzilining bosh sahifasida ko'rasiz: "Claude tahlili: yoqilgan (...)".
+
+## Signal ko'rinishi (rasm bilan)
+
+Har bir yangi signal grafik rasmi bilan keladi: oxirgi 60 ta sham, ko'k chiziq — **Kirish**,
+yashil — **TP**, qizil — **SL**. Rasm ostidagi izoh o'ta sodda:
+
+```
+🟢 BUY · XAUUSD 💪
+
+📥 Kirish: 4 172
+🎯 TP: 4 192 (+200 pips)
+🛑 SL: 4 163 (-90 pips)
+🧠 Claude tahlili: ✅ TASDIQLANDI · ishonch 72%
+💬 4h trend yuqoriga, kirish 1h qo'llab-quvvatlash ustida
+
+🧪 Test · ⚠️ Moliyaviy maslahat emas, SL'siz savdo qilmang.
+```
+
+Kutiladigan (pending) signalda sarlavha "⏳ ... — kutilmoqda" bo'ladi va narx kirishga yetganda
+"✅ BUY AKTIV" xabari keladi. Grafik chizilmasa yoki Telegram rasmni qabul qilmasa, signal shu matn bilan
+rasmsiz ketadi. Shamlar Bitget/Binance'dan, `/tuzat` farqi oltin shamlariga qo'shiladi.
+
+| Nomi | Qiymati |
+|---|---|
+| `CHART` | `on` (standart) yoki `off` |
+| `CHART_CANDLES` | grafikdagi shamlar soni, standart 60 |

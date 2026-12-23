@@ -51,6 +51,7 @@ from aiohttp import web, ClientSession, ClientTimeout
 import strategy
 import report
 import ai_check
+import chart
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zona-bot")
@@ -107,6 +108,7 @@ KLINES_API = os.environ.get("KLINES_API", "https://data-api.binance.vision/api/v
 BITGET_CANDLES_API = os.environ.get("BITGET_CANDLES_API", "https://api.bitget.com/api/v2/mix/market/candles")
 BITGET_TF = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H", "4h": "4H"}
 AUTO_DISCLAIMER = "⚠️ Bu moliyaviy maslahat emas. Risk — o'zingizda, SL'siz savdo qilmang."
+SHORT_DISCLAIMER = "⚠️ Moliyaviy maslahat emas, SL'siz savdo qilmang."
 
 # Metallar Bitget (zaxira: gold-api.com) dan, qolganlari Binance'dan olinadi
 METALS = {"XAUUSD": "XAU", "XAGUSD": "XAG"}
@@ -169,14 +171,6 @@ def norm_symbol(s: str) -> str:
 
 def side_label(side) -> str:
     return {"BUY": "🟢 BUY", "SELL": "🔴 SELL"}.get(side, "⚪️ aniqlanmagan")
-
-
-def side_header(side) -> str:
-    if side == "BUY":
-        return "🟢🟢🟢 <b>DIQQAT BUY</b> 🟢🟢🟢"
-    if side == "SELL":
-        return "🔴🔴🔴 <b>DIQQAT SELL</b> 🔴🔴🔴"
-    return "🎯 <b>DIQQAT! Narx zonaga yetdi</b>"
 
 
 # ───────────────────────── signaldan keyingi kuzatuv (pips) ─────────────────────────
@@ -612,68 +606,87 @@ def ai_signal(x: dict, price: float, source: str, pending: bool = False) -> dict
             "source": source, "pending": pending}
 
 
-def auto_signal_text(symbol, price, sig, sl, tp, test: bool, ai=None) -> str:
-    ps = pip_size(symbol, price)
-    rr = sig["tp_dist"] / sig["sl_dist"]
-    setup = {"breakout": "Breakout (yorib o'tish)", "reversal": "RSI qaytishi"}.get(sig["setup"], sig["setup"])
+def simple_signal_text(symbol, side, entry, sl, tp, *, test=False, strong=False, pending=False,
+                       ai=None) -> str:
+    """O'ta sodda signal xabari: yo'nalish, Kirish, TP, SL (+ Claude xulosasi)."""
+    ps = pip_size(symbol, entry)
+    icon = "🟢" if side == "BUY" else "🔴"
+    head = f"{icon} <b>{side} · {esc(symbol)}</b>" + (" 💪" if strong else "")
+    if pending:
+        head = "⏳ " + head + " — kutilmoqda"
     lines = [
-        side_header(sig["side"]),
-        "🤖 Avto-signal" + (" · 🧪 <b>TEST rejimi</b>" if test else ""),
+        head,
         "",
-        f"📈 Juftlik: <b>{esc(symbol)}</b> · {AUTO_TF}",
-        f"💰 Kirish: <b>{fmt(price)}</b>",
-        f"🛑 SL: <b>{fmt(sl)}</b> ({fmt_pips(-sig['sl_dist'] / ps)} pips)",
-        f"🎯 TP: <b>{fmt(tp)}</b> ({fmt_pips(sig['tp_dist'] / ps)} pips)",
-        f"⚖️ Risk : Foyda = 1 : {rr:.2f}",
-        f"📊 Setap: {setup} · Kuch: {strategy.stars_text(sig['stars'])}",
-        f"📝 {esc(sig['reason'])}",
-        *ai_check.verdict_lines(ai, esc),
-        "",
-        AUTO_DISCLAIMER,
+        f"📥 Kirish: <b>{fmt(entry)}</b>",
+        f"🎯 TP: <b>{fmt(tp)}</b> ({fmt_pips(abs(tp - entry) / ps)} pips)",
+        f"🛑 SL: <b>{fmt(sl)}</b> ({fmt_pips(-abs(entry - sl) / ps)} pips)",
     ]
+    if pending:
+        way = "tushsa" if side == "BUY" else "ko'tarilsa"
+        lines.append(f"Narx {fmt(entry)} ga {way} kiriladi · {AUTO_PENDING_MIN:.0f} daqiqa kuchda")
+    lines += ai_check.verdict_lines(ai, esc)
+    lines += ["", ("🧪 Test · " if test else "") + SHORT_DISCLAIMER]
     return "\n".join(lines)
 
 
-def _rr_lines(symbol, entry, sl, tp, sl_dist, tp_dist):
-    ps = pip_size(symbol, entry)
-    return [
-        f"🛑 SL: <b>{fmt(sl)}</b> ({fmt_pips(-sl_dist / ps)} pips)",
-        f"🎯 TP: <b>{fmt(tp)}</b> ({fmt_pips(tp_dist / ps)} pips)",
-        f"⚖️ Risk : Foyda = 1 : {tp_dist / sl_dist:.2f}",
-    ]
-
-
 def pending_text(p, price, test: bool, ai=None) -> str:
-    icon = "🟢" if p["side"] == "BUY" else "🔴"
-    setup = {"breakout": "Breakout (yorib o'tish)", "reversal": "RSI qaytishi"}.get(p["setup"], p["setup"])
-    way = "tushganda" if p["side"] == "BUY" else "ko'tarilganda"
-    return "\n".join([
-        f"⏳{icon} <b>SIGNAL KUTILMOQDA: {p['side']}</b>",
-        "🤖 Avto-signal" + (" · 🧪 <b>TEST rejimi</b>" if test else ""),
-        "",
-        f"📈 Juftlik: <b>{esc(p['symbol'])}</b> · {AUTO_TF}",
-        f"💰 Hozirgi narx: {fmt(price)}",
-        f"📥 Kirish: <b>{fmt(p['entry'])}</b> — narx shu darajaga {way} signal AKTIV bo'ladi",
-        *_rr_lines(p["symbol"], p["entry"], p["sl"], p["tp"], p["sl_dist"], p["tp_dist"]),
-        f"📊 Setap: {setup} · Kuch: {strategy.stars_text(p['stars'])}",
-        f"📝 {esc(p['reason'])}",
-        *ai_check.verdict_lines(ai, esc),
-        "",
-        f"⏱ {AUTO_PENDING_MIN:.0f} daqiqada yetmasa yoki narx kirishsiz {fmt(p['tp'])} ga ketsa — signal bekor bo'ladi.",
-        AUTO_DISCLAIMER,
-    ])
+    return simple_signal_text(p["symbol"], p["side"], p["entry"], p["sl"], p["tp"], test=test, pending=True, ai=ai)
 
 
 def activated_text(p, price) -> str:
     icon = "🟢" if p["side"] == "BUY" else "🔴"
     return "\n".join([
-        f"✅{icon} <b>SIGNAL AKTIV: {p['side']}</b>",
-        "",
-        f"📈 {esc(p['symbol'])} · kirish narxi yetdi: <b>{fmt(price)}</b>",
-        *_rr_lines(p["symbol"], price, p["sl"], p["tp"], abs(price - p["sl"]), abs(p["tp"] - price)),
-        "",
-        "Endi bot +pips, TP va SL ni kuzatib boradi.",
+        f"✅{icon} <b>{p['side']} AKTIV · {esc(p['symbol'])}</b>",
+        f"📥 Kirish: <b>{fmt(price)}</b> · 🎯 TP: {fmt(p['tp'])} · 🛑 SL: {fmt(p['sl'])}",
     ])
+
+
+async def signal_chart(symbol, side, entry, sl, tp, price):
+    """Signal grafigi (PNG). Har qanday xato yoki 10 soniyadan oshsa — None, signal matn bilan ketadi."""
+    if not chart.enabled():
+        return None
+    try:
+        candles = await asyncio.wait_for(fetch_candles(symbol, AUTO_TF, chart.CHART_CANDLES + 5), timeout=8)
+        shift = offset_for(symbol, "Bitget") if symbol in BITGET_SYMBOLS else 0.0
+        return await asyncio.wait_for(asyncio.to_thread(chart.render, candles, symbol, side, entry, sl, tp,
+                                                        AUTO_TF, price, shift), timeout=10)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log.warning("Grafik chizilmadi (%s %s): %s — signal matn bilan ketadi", symbol, side, e)
+        return None
+
+
+async def send_photo(chat_id, png: bytes, caption: str):
+    """sendPhoto (multipart). message_id yoki None."""
+    from aiohttp import FormData
+    form = FormData()
+    form.add_field("chat_id", str(chat_id))
+    form.add_field("caption", caption)
+    form.add_field("parse_mode", "HTML")
+    form.add_field("photo", png, filename="signal.png", content_type="image/png")
+    try:
+        async with http.post(f"{TG_API}/sendPhoto", data=form) as r:
+            data = await r.json()
+        if not data.get("ok"):
+            log.error("Telegram sendPhoto xato: %s", data)
+            return None
+        return (data.get("result") or {}).get("message_id")
+    except Exception as e:
+        log.exception("Telegram sendPhoto ishlamadi: %s", e)
+        return None
+
+
+async def broadcast_signal(text: str, png, chats):
+    """Yangi signal: rasm + qisqa izoh. Rasm bo'lmasa yoki ketmasa — oddiy matn. {chat_id: message_id}."""
+    ids = {}
+    for chat_id in chats:
+        mid = await send_photo(chat_id, png, text) if png else None
+        if not mid:
+            mid = await send(chat_id, text)
+        if mid:
+            ids[str(chat_id)] = mid
+    return ids
 
 
 async def cancel_pending(p, reason: str, count: bool = True):
@@ -771,7 +784,8 @@ async def auto_check_once():
                  "reason": sig["reason"], "entry": entry, "sl": sl, "tp": tp, "sl_dist": sig["sl_dist"],
                  "tp_dist": sig["tp_dist"], "created": time.time(), "expires": time.time() + AUTO_PENDING_MIN * 60}
             p["ai"] = await ai_check.review(ai_signal(p, price, "avto-signal (strategy.py)", pending=True), fetch_candles)
-            msg_ids = await broadcast(pending_text(p, price, auto["mode"] == "test", p["ai"]), chats=targets)
+            png = await signal_chart(sym, sig["side"], entry, sl, tp, price)
+            msg_ids = await broadcast_signal(pending_text(p, price, auto["mode"] == "test", p["ai"]), png, targets)
             if not msg_ids:
                 continue
             p["msgs"], p["chats"] = msg_ids, [str(c) for c in msg_ids]
@@ -788,7 +802,9 @@ async def auto_check_once():
              "setup": sig["setup"], "stars": sig["stars"]}
         ai = await ai_check.review(ai_signal({**z, "entry": price, "reason": sig["reason"]}, price,
                                              "avto-signal (strategy.py)"), fetch_candles)
-        msg_ids = await broadcast(auto_signal_text(sym, price, sig, sl, tp, auto["mode"] == "test", ai), chats=targets)
+        png = await signal_chart(sym, sig["side"], price, sl, tp, price)
+        text = simple_signal_text(sym, sig["side"], price, sl, tp, test=auto["mode"] == "test", ai=ai)
+        msg_ids = await broadcast_signal(text, png, targets)
         if not msg_ids:
             continue
         z["ai"] = (ai or {}).get("verdict")
@@ -1251,19 +1267,9 @@ async def handle_indi_signal(data: dict) -> str:
     targets = auto_targets() or test_targets()
     ai = await ai_check.review(ai_signal({"symbol": symbol, "side": side, "sl": sl, "tp": tp, "strong": strong},
                                          price, f"MT4 indikatori ({name})"), fetch_candles)
-    ps = pip_size(symbol, price)
-    text = "\n".join([
-        side_header(side),
-        ("💪 <b>KUCHLI signal</b> (strelka + nuqta)\n" if strong else "") + "📡 Indikator signali: <b>" + esc(name) + "</b>" + (" · 🧪 <b>TEST rejimi</b>" if auto["mode"] != "kanal" else ""),
-        "",
-        f"📈 Juftlik: <b>{esc(symbol)}</b>",
-        f"💰 Kirish: <b>{fmt(price)}</b>",
-        *_rr_lines(symbol, price, sl, tp, sl_d, tp_d),
-        *ai_check.verdict_lines(ai, esc),
-        "",
-        AUTO_DISCLAIMER,
-    ])
-    msg_ids = await broadcast(text, chats=targets)
+    text = simple_signal_text(symbol, side, price, sl, tp, test=auto["mode"] != "kanal", strong=strong, ai=ai)
+    png = await signal_chart(symbol, side, price, sl, tp, price)
+    msg_ids = await broadcast_signal(text, png, targets)
     if not msg_ids:
         return "yuboriladigan chat yo'q"
     z = {"id": next_id, "symbol": symbol, "side": side, "sl": sl, "tp": tp, "src": "indikator", "strong": strong,
