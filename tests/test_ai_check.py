@@ -135,9 +135,12 @@ class IndiSignalTests(unittest.TestCase):
     def send_indi(self, verdict):
         sent = []
 
-        async def fake_broadcast(text, reply_to=None, chats=None):
+        async def fake_broadcast(text, png, chats):
             sent.append(text)
             return {"1": 10}
+
+        async def no_chart(*a, **k):
+            return None
 
         async def fake_prices(symbols):
             return {"XAUUSD": 4150.0}
@@ -147,7 +150,8 @@ class IndiSignalTests(unittest.TestCase):
 
         main.trades.clear()
         main.recent_indi.clear()
-        with mock.patch.object(main, "broadcast", fake_broadcast), \
+        with mock.patch.object(main, "broadcast_signal", fake_broadcast), \
+                mock.patch.object(main, "signal_chart", no_chart), \
                 mock.patch.object(main, "fetch_prices", fake_prices), \
                 mock.patch.object(main, "save_zones", lambda: None), \
                 mock.patch.object(main, "test_targets", lambda: ["1"]), \
